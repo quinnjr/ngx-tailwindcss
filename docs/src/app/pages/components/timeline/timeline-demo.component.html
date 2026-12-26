@@ -13,18 +13,18 @@
   <app-demo-section title="Alignment" [code]="alignCode">
     <div class="space-y-8">
       <div>
-        <span class="text-sm text-slate-600 block mb-4">Left aligned</span>
+        <span class="text-sm text-slate-600 dark:text-slate-400 block mb-4">Left aligned</span>
         <tw-timeline [events]="events" align="left"></tw-timeline>
       </div>
       <div>
-        <span class="text-sm text-slate-600 block mb-4">Alternate</span>
+        <span class="text-sm text-slate-600 dark:text-slate-400 block mb-4">Alternate</span>
         <tw-timeline [events]="events" align="alternate"></tw-timeline>
       </div>
     </div>
   </app-demo-section>
 
   <!-- Simple Events -->
-  <app-demo-section title="Simple Timeline" [code]="basicCode">
+  <app-demo-section title="Simple Timeline" [code]="simpleCode">
     <tw-timeline [events]="simpleEvents"></tw-timeline>
   </app-demo-section>
 </div>

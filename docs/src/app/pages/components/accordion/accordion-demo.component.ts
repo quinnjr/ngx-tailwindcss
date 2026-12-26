@@ -1,6 +1,6 @@
 import { Component } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { TwAccordionComponent, TwAccordionItemComponent } from '@pegasusheavy/ngx-tailwindcss';
+import { TwAccordionComponent, TwAccordionItemComponent } from 'ngx-tailwindcss';
 import { DemoSectionComponent, PageHeaderComponent } from '../../../shared/demo-section.component';
 
 @Component({

@@ -24,6 +24,7 @@ import { TwClassService } from '../core/tw-class.service';
       [padded]="padded()"
       [classOverride]="classOverride()"
       [classReplace]="classReplace()"
+      (click)="onCardClick()"
       data-testid="test-card"
     >
       <tw-card-body>Card content</tw-card-body>
@@ -40,6 +41,11 @@ class TestHostComponent {
   padded = signal(false);
   classOverride = signal('');
   classReplace = signal('');
+  clickCount = 0;
+
+  onCardClick(): void {
+    this.clickCount++;
+  }
 }
 
 describe('TwCardComponent', () => {
@@ -74,40 +80,112 @@ describe('TwCardComponent', () => {
       expect(classes).toContain('shadow-md');
     });
 
-    it('should have variant input', () => {
-      expect(component.variant()).toBe('elevated');
+    it('should update classes when variant changes', () => {
+      component.variant.set('outlined');
+      fixture.detectChanges();
+      expect(cardEl.className).toContain('border-slate-200');
+      expect(cardEl.className).not.toContain('shadow-md');
+
+      component.variant.set('filled');
+      fixture.detectChanges();
+      expect(cardEl.className).toContain('bg-slate-50');
+
+      component.variant.set('ghost');
+      fixture.detectChanges();
+      expect(cardEl.className).toContain('bg-transparent');
     });
   });
 
   describe('hoverable', () => {
-    it('should have hoverable input', () => {
-      expect(component.hoverable()).toBe(false);
+    it('should apply hover classes when hoverable', () => {
+      expect(cardEl.className).not.toContain('hover:-translate-y-0.5');
+
+      component.hoverable.set(true);
+      fixture.detectChanges();
+
+      expect(cardEl.className).toContain('hover:-translate-y-0.5');
     });
   });
 
   describe('clickable', () => {
-    it('should have clickable input', () => {
-      expect(component.clickable()).toBe(false);
-    });
-
     it('should not set tabindex by default', () => {
       expect(cardEl.getAttribute('tabindex')).toBeNull();
+    });
+
+    it('should set tabindex and cursor classes when clickable', () => {
+      component.clickable.set(true);
+      fixture.detectChanges();
+
+      expect(cardEl.getAttribute('tabindex')).toBe('0');
+      expect(cardEl.className).toContain('cursor-pointer');
+    });
+
+    it('should use role="button" when clickable', () => {
+      component.clickable.set(true);
+      fixture.detectChanges();
+
+      expect(cardEl.getAttribute('role')).toBe('button');
+    });
+
+    it('should dispatch click on Enter and Space when clickable', () => {
+      component.clickable.set(true);
+      fixture.detectChanges();
+
+      cardEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      fixture.detectChanges();
+      expect(component.clickCount).toBe(1);
+
+      cardEl.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+      fixture.detectChanges();
+      expect(component.clickCount).toBe(2);
+    });
+
+    it('should ignore Enter/Space bubbling from descendants', () => {
+      component.clickable.set(true);
+      fixture.detectChanges();
+
+      const body = cardEl.querySelector('tw-card-body')!;
+      const event = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+      body.dispatchEvent(event);
+      fixture.detectChanges();
+
+      expect(component.clickCount).toBe(0);
+      expect(event.defaultPrevented).toBe(false);
+    });
+
+    it('should not dispatch click on Enter when not clickable', () => {
+      cardEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      fixture.detectChanges();
+
+      expect(component.clickCount).toBe(0);
     });
   });
 
   describe('padded', () => {
-    it('should have padded input', () => {
-      expect(component.padded()).toBe(false);
+    it('should apply padding when padded', () => {
+      expect(cardEl.className).not.toContain('p-6');
+
+      component.padded.set(true);
+      fixture.detectChanges();
+
+      expect(cardEl.className).toContain('p-6');
     });
   });
 
   describe('class customization', () => {
-    it('should have classOverride input', () => {
-      expect(component.classOverride()).toBe('');
+    it('should merge classOverride into host classes', () => {
+      component.classOverride.set('custom-override');
+      fixture.detectChanges();
+
+      expect(cardEl.className).toContain('custom-override');
+      expect(cardEl.className).toContain('rounded-xl');
     });
 
-    it('should have classReplace input', () => {
-      expect(component.classReplace()).toBe('');
+    it('should replace all classes with classReplace', () => {
+      component.classReplace.set('only-this-class');
+      fixture.detectChanges();
+
+      expect(cardEl.className).toBe('only-this-class');
     });
   });
 });
@@ -177,6 +255,14 @@ describe('Card section directives', () => {
       expect(title.className).toContain('text-lg');
       expect(title.className).toContain('font-semibold');
     });
+
+    it('should merge custom class', () => {
+      component.titleClass.set('custom-title');
+      fixture.detectChanges();
+
+      const title = fixture.debugElement.query(By.directive(TwCardTitleDirective)).nativeElement;
+      expect(title.className).toContain('custom-title');
+    });
   });
 
   describe('TwCardSubtitleDirective', () => {
@@ -185,6 +271,13 @@ describe('Card section directives', () => {
         By.directive(TwCardSubtitleDirective)
       ).nativeElement;
       expect(subtitle.className).toContain('text-sm');
+    });
+
+    it('should stay readable on the dark filled card (slate-400 on slate-700 is ~4:1)', () => {
+      const subtitle = fixture.debugElement.query(
+        By.directive(TwCardSubtitleDirective)
+      ).nativeElement;
+      expect(subtitle.className).toContain('dark:text-slate-300');
     });
   });
 
@@ -241,8 +334,22 @@ describe('TwCardMediaDirective', () => {
     expect(media.className).toContain('rounded-t-xl');
   });
 
-  it('should have position input', () => {
-    expect(component.position()).toBe('top');
+  it('should update classes when position changes', () => {
+    component.position.set('bottom');
+    fixture.detectChanges();
+
+    const media = fixture.debugElement.query(By.directive(TwCardMediaDirective)).nativeElement;
+    expect(media.className).toContain('rounded-b-xl');
+  });
+
+  it('should contain full-bleed media within the card (card is positioned)', () => {
+    component.position.set('full');
+    fixture.detectChanges();
+
+    const media = fixture.debugElement.query(By.directive(TwCardMediaDirective)).nativeElement;
+    const card = fixture.debugElement.query(By.directive(TwCardComponent)).nativeElement;
+    expect(media.className).toContain('absolute');
+    expect(card.className.split(/\s+/)).toContain('relative');
   });
 });
 
@@ -285,7 +392,47 @@ describe('TwCardHorizontalComponent', () => {
     expect(cardEl.className).toContain('flex');
   });
 
-  it('should have variant input', () => {
-    expect(component.variant()).toBe('elevated');
+  it('should update classes when variant changes', () => {
+    expect(cardEl.className).toContain('shadow-md');
+
+    component.variant.set('outlined');
+    fixture.detectChanges();
+
+    expect(cardEl.className).toContain('border-slate-200');
+    expect(cardEl.className).not.toContain('shadow-md');
+  });
+
+  it('should merge classOverride', () => {
+    component.classOverride.set('custom-horizontal');
+    fixture.detectChanges();
+
+    expect(cardEl.className).toContain('custom-horizontal');
+  });
+});
+
+describe('TwCardComponent class attribute', () => {
+  @Component({
+    template: `<tw-card class="bg-slate-50 shadow-lg mb-6">Static</tw-card
+      ><tw-card-horizontal class="bg-slate-50">Horizontal</tw-card-horizontal>`,
+    standalone: true,
+    imports: [TwCardComponent, TwCardHorizontalComponent],
+  })
+  class ClassHostComponent {}
+
+  it('lets a static class override the conflicting variant classes', async () => {
+    await TestBed.configureTestingModule({ imports: [ClassHostComponent] }).compileComponents();
+    const fixture = TestBed.createComponent(ClassHostComponent);
+    fixture.detectChanges();
+    const card = fixture.debugElement.query(By.css('tw-card')).nativeElement as HTMLElement;
+    expect(card.classList).toContain('bg-slate-50');
+    expect(card.classList).toContain('shadow-lg');
+    expect(card.classList).toContain('mb-6');
+    expect(card.classList).not.toContain('bg-white');
+    expect(card.classList).not.toContain('shadow-md');
+
+    const horizontal = fixture.debugElement.query(By.css('tw-card-horizontal'))
+      .nativeElement as HTMLElement;
+    expect(horizontal.classList).toContain('bg-slate-50');
+    expect(horizontal.classList).not.toContain('bg-white');
   });
 });

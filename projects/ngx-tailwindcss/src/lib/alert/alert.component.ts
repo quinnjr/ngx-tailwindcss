@@ -3,17 +3,30 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  ElementRef,
   EventEmitter,
   inject,
   Input,
+  input,
   Output,
   signal,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { TwClassService } from '../core/tw-class.service';
+import { twClassValue } from '../core/class-value';
 
 export type AlertVariant = 'info' | 'success' | 'warning' | 'danger' | 'neutral';
 export type AlertStyle = 'solid' | 'soft' | 'outlined' | 'accent';
+
+/** Elements that can receive keyboard focus (used to hand focus on after dismissal) */
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ');
 
 const ALERT_BASE_CLASSES = `
   relative flex gap-3
@@ -23,8 +36,9 @@ const ALERT_BASE_CLASSES = `
 
 const ALERT_SOLID_VARIANTS: Record<AlertVariant, string> = {
   info: 'bg-blue-600 text-white',
-  success: 'bg-emerald-600 text-white',
-  warning: 'bg-amber-500 text-white',
+  // Shades chosen so the text meets WCAG AA (4.5:1); white on amber is unreadable
+  success: 'bg-emerald-700 text-white',
+  warning: 'bg-amber-500 text-amber-950',
   danger: 'bg-rose-600 text-white',
   neutral: 'bg-slate-700 text-white',
 };
@@ -79,7 +93,7 @@ const ICON_COLORS: Record<AlertVariant, Record<AlertStyle, string>> = {
     accent: 'text-emerald-600',
   },
   warning: {
-    solid: 'text-white',
+    solid: 'text-amber-950',
     soft: 'text-amber-600',
     outlined: 'text-amber-600',
     accent: 'text-amber-600',
@@ -92,9 +106,9 @@ const ICON_COLORS: Record<AlertVariant, Record<AlertStyle, string>> = {
   },
   neutral: {
     solid: 'text-white',
-    soft: 'text-slate-600',
-    outlined: 'text-slate-600',
-    accent: 'text-slate-600',
+    soft: 'text-slate-600 dark:text-slate-400',
+    outlined: 'text-slate-600 dark:text-slate-400',
+    accent: 'text-slate-600 dark:text-slate-400',
   },
 };
 
@@ -112,7 +126,8 @@ const ICON_COLORS: Record<AlertVariant, Record<AlertStyle, string>> = {
  *   Your changes have been saved successfully.
  * </tw-alert>
  *
- * <tw-alert variant="danger" alertStyle="accent" [icon]="customIcon">
+ * <tw-alert variant="danger" alertStyle="accent" [hasCustomIcon]="true">
+ *   <svg twAlertIcon class="w-5 h-5" viewBox="0 0 24 24">...</svg>
  *   An error occurred while processing your request.
  * </tw-alert>
  * ```
@@ -125,18 +140,19 @@ const ICON_COLORS: Record<AlertVariant, Record<AlertStyle, string>> = {
   templateUrl: './alert.component.html',
   host: {
     '[class]': 'computedClasses()',
-    role: 'alert',
-    '[attr.aria-live]': 'ariaLive',
+    '[attr.role]': 'alertRole()',
+    '[attr.aria-live]': 'ariaLiveAttr()',
   },
 })
 export class TwAlertComponent {
   private readonly twClass = inject(TwClassService);
+  private readonly elementRef = inject<ElementRef<HTMLElement>>(ElementRef);
 
   /** Color variant */
-  @Input() variant: AlertVariant = 'info';
+  readonly variant = input<AlertVariant>('info');
 
   /** Style variant */
-  @Input() alertStyle: AlertStyle = 'soft';
+  readonly alertStyle = input<AlertStyle>('soft');
 
   /** Whether the alert can be dismissed */
   @Input({ transform: booleanAttribute }) dismissible = false;
@@ -148,15 +164,43 @@ export class TwAlertComponent {
   @Input({ transform: booleanAttribute }) hasCustomIcon = false;
 
   /** ARIA live region setting */
-  @Input() ariaLive: 'polite' | 'assertive' | 'off' = 'polite';
+  readonly ariaLive = input<'polite' | 'assertive' | 'off'>('polite');
 
   /** Additional classes */
-  @Input() classOverride = '';
+  readonly classOverride = input('');
+
+  /**
+   * Additional classes, merged over the defaults so they override conflicting ones
+   * (`class="bg-sky-700 text-white"`). Signal input so a static or bound `class`
+   * goes through the merge instead of competing with the host classes.
+   */
+  readonly class = input('', { transform: twClassValue });
 
   /** Dismiss event */
   @Output() dismiss = new EventEmitter<void>();
 
   protected dismissed = signal(false);
+
+  /**
+   * Role derived from the ariaLive setting: assertive maps to role="alert",
+   * polite maps to role="status", off sets no role.
+   */
+  protected readonly alertRole = computed(() => {
+    switch (this.ariaLive()) {
+      case 'assertive': {
+        return 'alert';
+      }
+      case 'polite': {
+        return 'status';
+      }
+      default: {
+        return null;
+      }
+    }
+  });
+
+  /** aria-live attribute, omitted when the role already conveys the live semantics */
+  protected readonly ariaLiveAttr = computed(() => (this.alertRole() ? null : this.ariaLive()));
 
   protected computedClasses = computed(() => {
     if (this.dismissed()) return 'hidden';
@@ -170,13 +214,14 @@ export class TwAlertComponent {
 
     return this.twClass.merge(
       ALERT_BASE_CLASSES,
-      styleVariants[this.alertStyle][this.variant],
-      this.classOverride
+      styleVariants[this.alertStyle()][this.variant()],
+      this.class(),
+      this.classOverride()
     );
   });
 
   protected iconClasses = computed(() => {
-    return this.twClass.merge('flex-shrink-0', ICON_COLORS[this.variant][this.alertStyle]);
+    return this.twClass.merge('flex-shrink-0', ICON_COLORS[this.variant()][this.alertStyle()]);
   });
 
   protected dismissButtonClasses = computed(() => {
@@ -184,18 +229,61 @@ export class TwAlertComponent {
       'inline-flex items-center justify-center rounded-md p-1 -m-1 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2';
 
     const hoverClasses: Record<AlertStyle, string> = {
-      solid: 'hover:bg-white/20 focus-visible:ring-white',
+      solid: 'hover:bg-white/20 focus-visible:ring-current',
       soft: 'hover:bg-black/5 focus-visible:ring-current',
       outlined: 'hover:bg-black/5 focus-visible:ring-current',
       accent: 'hover:bg-black/5 focus-visible:ring-current',
     };
 
-    return this.twClass.merge(baseClasses, hoverClasses[this.alertStyle]);
+    return this.twClass.merge(baseClasses, hoverClasses[this.alertStyle()]);
   });
 
   protected onDismiss(): void {
+    const host = this.elementRef.nativeElement;
+    const hadFocus = host.contains(host.ownerDocument.activeElement);
     this.dismissed.set(true);
     this.dismiss.emit();
+    // Dismissing hides the alert, including the focused dismiss button: unless a
+    // (dismiss) handler moved focus, hand it to the next control on the page (or
+    // the previous one) instead of losing it to the document body
+    if (hadFocus && host.contains(host.ownerDocument.activeElement)) {
+      this.focusNextControlAfterDismiss();
+    }
+  }
+
+  private focusNextControlAfterDismiss(): void {
+    const host = this.elementRef.nativeElement;
+    const doc = host.ownerDocument;
+    const candidates = [...doc.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
+      el => !host.contains(el) && !el.closest('[hidden], [inert], [aria-hidden="true"]')
+    );
+    const next = candidates.filter(
+      el => host.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING
+    );
+    const previous = candidates
+      .filter(el => host.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING)
+      .reverse();
+    // Skip controls that are not rendered (display:none ancestors, closed <details>):
+    // focusing them is a no-op that would leave focus to fall to the document body
+    for (const el of [...next, ...previous]) {
+      if (!this.isRendered(el)) continue;
+      el.focus();
+      if (doc.activeElement === el) return;
+    }
+  }
+
+  private isRendered(el: HTMLElement): boolean {
+    if (el.closest('details:not([open]) > :not(summary)')) return false;
+    if (typeof el.checkVisibility === 'function') {
+      return el.checkVisibility({ visibilityProperty: true });
+    }
+    const view = el.ownerDocument.defaultView;
+    for (let node: Element | null = el; node; node = node.parentElement) {
+      const style = view?.getComputedStyle(node);
+      if (style?.display === 'none') return false;
+      if (node === el && style?.visibility === 'hidden') return false;
+    }
+    return true;
   }
 
   /** Programmatically dismiss the alert */
@@ -218,7 +306,7 @@ export class TwAlertComponent {
   host: {
     class: 'block font-semibold mb-1',
   },
-  template: `<ng-content></ng-content>`,
+  templateUrl: './alert-title.component.html',
 })
 export class TwAlertTitleComponent {}
 
@@ -231,6 +319,6 @@ export class TwAlertTitleComponent {}
   host: {
     class: 'block text-sm opacity-90',
   },
-  template: `<ng-content></ng-content>`,
+  templateUrl: './alert-description.component.html',
 })
 export class TwAlertDescriptionComponent {}

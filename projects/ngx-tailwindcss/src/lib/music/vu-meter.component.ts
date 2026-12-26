@@ -2,21 +2,22 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
-  DestroyRef,
+  effect,
   inject,
   input,
-  OnInit,
   output,
+  PLATFORM_ID,
   signal,
+  untracked,
 } from '@angular/core';
-import { CommonModule } from '@angular/common';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { interval } from 'rxjs';
+import { CommonModule, isPlatformBrowser } from '@angular/common';
 import { TwClassService } from '../core/tw-class.service';
 
 export type VuMeterVariant = 'led' | 'gradient' | 'solid' | 'retro' | 'light' | 'highContrast';
 export type VuMeterOrientation = 'vertical' | 'horizontal';
 export type VuMeterMode = 'peak' | 'rms' | 'both';
+/** Background around the meter: 'auto' follows the page colour scheme, 'dark' is an always-dark surface */
+export type VuMeterSurface = 'auto' | 'dark';
 
 interface MeterSegment {
   index: number;
@@ -46,9 +47,9 @@ const RMS_WINDOW_SIZE = 1024;
     class: 'inline-block',
   },
 })
-export class TwVuMeterComponent implements OnInit {
+export class TwVuMeterComponent {
   private readonly twClass = inject(TwClassService);
-  private readonly destroyRef = inject(DestroyRef);
+  private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
 
   // Value inputs
   readonly value = input(0);
@@ -92,47 +93,81 @@ export class TwVuMeterComponent implements OnInit {
 
   // Class overrides
   readonly classOverride = input('');
+  /**
+   * Set 'dark' when the meter sits on an always-dark surface (e.g. a channel strip): the
+   * text around the meter (vertical scale, labels) then uses light colours whatever the
+   * page's colour scheme
+   */
+  readonly surface = input<VuMeterSurface>('auto');
 
   // Outputs
   readonly clipDetected = output<{ channel: number }>();
 
   // Internal state
-  protected readonly channelValues = signal<number[]>([0]); // Current display value (peak or RMS depending on mode)
-  protected readonly peakValues = signal<number[]>([0]); // Peak hold values
-  protected readonly rmsValues = signal<number[]>([0]); // RMS values (for 'both' mode)
+  protected readonly channelValues = signal<number[]>([]); // Current display value (peak or RMS depending on mode)
+  protected readonly peakValues = signal<number[]>([]); // Peak hold values
+  protected readonly rmsValues = signal<number[]>([]); // RMS values (for 'both' mode)
   protected readonly clipStates = signal<boolean[]>([false]);
 
-  private peakDecayTimers: Array<ReturnType<typeof setInterval>> = [];
-  private rmsBuffers: Float32Array[] = []; // Circular buffers for RMS calculation
+  // Timestamp (per channel) before which a held peak must not decay
+  private peakHoldUntil: number[] = [0, 0];
+  private rmsBuffers: Float32Array[] = [
+    new Float32Array(RMS_WINDOW_SIZE),
+    new Float32Array(RMS_WINDOW_SIZE),
+  ]; // Circular buffers for RMS calculation
   private rmsWriteIndices: number[] = [0, 0];
+  // Samples recorded so far (up to the window size): the RMS averages only these
+  private rmsSampleCounts: number[] = [0, 0];
 
-  ngOnInit(): void {
-    // Initialize RMS buffers
-    this.rmsBuffers = [new Float32Array(RMS_WINDOW_SIZE), new Float32Array(RMS_WINDOW_SIZE)];
-
-    // Setup peak decay
-    if (this.showPeak()) {
-      interval(50)
-        .pipe(takeUntilDestroyed(this.destroyRef))
-        .subscribe(() => {
-          this.decayPeaks();
+  constructor() {
+    // Bridge the declarative value inputs into the imperative setValue path
+    effect(() => {
+      if (this.stereo()) {
+        const left = this.leftValue();
+        const right = this.rightValue();
+        untracked(() => {
+          this.setValue(left, 0);
+          this.setValue(right, 1);
         });
-    }
-
-    // Setup RMS decay (slower than peak)
-    if (this.meterMode() === 'rms' || this.meterMode() === 'both') {
-      interval(50)
-        .pipe(takeUntilDestroyed(this.destroyRef))
-        .subscribe(() => {
-          this.decayRms();
+      } else {
+        const mono = this.value();
+        untracked(() => {
+          this.setValue(mono, 0);
         });
-    }
+      }
+    });
+
+    // Peak decay timer: only runs while peaks are shown, and only in the browser
+    // (a never-ending interval would keep SSR rendering from becoming stable)
+    effect(onCleanup => {
+      if (!this.isBrowser || !this.showPeak()) return;
+      const timer = setInterval(() => {
+        this.decayPeaks();
+      }, 50);
+      onCleanup(() => {
+        clearInterval(timer);
+      });
+    });
+
+    // RMS decay timer (slower than peak): only runs in rms/both mode
+    effect(onCleanup => {
+      const mode = this.meterMode();
+      if (!this.isBrowser || (mode !== 'rms' && mode !== 'both')) return;
+      const timer = setInterval(() => {
+        this.decayRms();
+      }, 50);
+      onCleanup(() => {
+        clearInterval(timer);
+      });
+    });
   }
 
   // Computed values
   protected readonly channels = computed(() => {
     return this.stereo() ? [0, 1] : [0];
   });
+
+  protected readonly anyClipped = computed(() => this.clipStates().some(Boolean));
 
   protected readonly showRmsBar = computed(() => {
     return this.meterMode() === 'both';
@@ -141,14 +176,18 @@ export class TwVuMeterComponent implements OnInit {
   protected readonly meterModeLabel = computed(() => {
     const mode = this.meterMode();
     switch (mode) {
-      case 'peak':
+      case 'peak': {
         return 'PEAK';
-      case 'rms':
+      }
+      case 'rms': {
         return 'RMS';
-      case 'both':
+      }
+      case 'both': {
         return 'P/R';
-      default:
+      }
+      default: {
         return '';
+      }
     }
   });
 
@@ -196,6 +235,36 @@ export class TwVuMeterComponent implements OnInit {
     return this.twClass.merge('inline-flex flex-col items-center gap-2', this.classOverride());
   });
 
+  // Text alternative for assistive technology
+  protected readonly meterAriaLabel = computed(() => {
+    const values = this.channelValues();
+    const name = this.label() || 'Level meter';
+    if (this.stereo()) {
+      const left = Math.round(this.toPercent(values[0] ?? this.min()));
+      const right = Math.round(this.toPercent(values[1] ?? this.min()));
+      return `${name}: left ${left}%, right ${right}%`;
+    }
+    const mono = Math.round(this.toPercent(values[0] ?? this.min()));
+    return `${name}: ${mono}%`;
+  });
+
+  /** Size of the min..max value range (guarded against a zero/negative span). */
+  private range(): number {
+    const span = this.max() - this.min();
+    return span > 0 ? span : 1;
+  }
+
+  /** Map a value in min..max onto a 0-100 display percentage. */
+  protected toPercent(value: number): number {
+    const pct = ((value - this.min()) / this.range()) * 100;
+    return Math.max(0, Math.min(100, pct));
+  }
+
+  /** Map a 0-1 normalized level back into the min..max value range. */
+  private fromNormalized(level: number): number {
+    return this.min() + level * this.range();
+  }
+
   // Effective dimensions (custom overrides take precedence)
   protected readonly effectiveHeight = computed(() => this.customHeight() ?? this.height());
   protected readonly effectiveWidth = computed(() => this.customWidth() ?? this.width());
@@ -230,12 +299,35 @@ export class TwVuMeterComponent implements OnInit {
   });
 
   protected readonly labelClasses = computed(() => {
-    return 'text-xs font-medium text-slate-600 dark:text-slate-400';
+    return this.surface() === 'dark'
+      ? 'text-xs font-medium text-slate-400'
+      : 'text-xs font-medium text-slate-600 dark:text-slate-400';
+  });
+
+  // Text outside the meter surface (vertical scale, channel and mode labels) sits on
+  // the surrounding background
+  protected readonly surroundTextClass = computed(() =>
+    this.surface() === 'dark' ? 'text-slate-400' : 'text-slate-500 dark:text-slate-400'
+  );
+
+  // The horizontal scale sits inside the meter surface, so its colour follows that
+  // surface (e.g. slate-500 is below 4.5:1 on the always-dark led background, and
+  // dark:slate-400 is unreadable on the always-white light variant)
+  protected readonly scaleTextClasses = computed(() => {
+    const classes: Record<VuMeterVariant, string> = {
+      led: 'text-slate-400',
+      gradient: 'text-slate-600 dark:text-slate-400',
+      solid: 'text-slate-500 dark:text-slate-400',
+      retro: 'text-slate-600 dark:text-slate-400',
+      light: 'text-slate-500',
+      highContrast: 'text-slate-300',
+    };
+    return classes[this.variant()];
   });
 
   protected segmentClasses(segment: MeterSegment, currentValue: number): string {
     const variant = this.variant();
-    const isActive = (currentValue / this.max()) * 100 >= segment.threshold;
+    const isActive = this.toPercent(currentValue ?? this.min()) >= segment.threshold;
     const baseClasses = 'rounded-sm transition-all duration-75';
 
     if (variant === 'led') {
@@ -255,11 +347,15 @@ export class TwVuMeterComponent implements OnInit {
       );
     }
 
+    // Lit segments on the light-surface variants are kept >= 3:1 against the unlit
+    // segments (WCAG 1.4.11): the lit length is the reading
     if (variant === 'gradient') {
       const activeColors: Record<string, string> = {
-        green: 'bg-gradient-to-t from-emerald-600 to-emerald-400',
-        yellow: 'bg-gradient-to-t from-amber-500 to-amber-300',
-        red: 'bg-gradient-to-t from-red-600 to-red-400',
+        green:
+          'bg-gradient-to-t from-emerald-800 to-emerald-700 dark:from-emerald-500 dark:to-emerald-400',
+        yellow:
+          'bg-gradient-to-t from-amber-800 to-amber-700 dark:from-amber-400 dark:to-amber-300',
+        red: 'bg-gradient-to-t from-red-700 to-red-600 dark:from-red-400 dark:to-red-300',
       };
       return this.twClass.merge(
         baseClasses,
@@ -267,39 +363,10 @@ export class TwVuMeterComponent implements OnInit {
       );
     }
 
-    if (variant === 'solid') {
-      const activeColors: Record<string, string> = {
-        green: 'bg-emerald-500',
-        yellow: 'bg-amber-400',
-        red: 'bg-red-500',
-      };
+    if (variant === 'solid' || variant === 'retro' || variant === 'light') {
       return this.twClass.merge(
         baseClasses,
-        isActive ? activeColors[segment.color] : 'bg-slate-100 dark:bg-slate-800'
-      );
-    }
-
-    if (variant === 'retro') {
-      const activeColors: Record<string, string> = {
-        green: 'bg-emerald-600',
-        yellow: 'bg-amber-500',
-        red: 'bg-red-600',
-      };
-      return this.twClass.merge(
-        baseClasses,
-        isActive ? activeColors[segment.color] : 'bg-amber-100 dark:bg-amber-900/30'
-      );
-    }
-
-    if (variant === 'light') {
-      const activeColors: Record<string, string> = {
-        green: 'bg-emerald-500',
-        yellow: 'bg-amber-400',
-        red: 'bg-red-500',
-      };
-      return this.twClass.merge(
-        baseClasses,
-        isActive ? activeColors[segment.color] : 'bg-slate-200'
+        isActive ? this.litColors()[segment.color] : TwVuMeterComponent.UNLIT[variant]
       );
     }
 
@@ -315,15 +382,48 @@ export class TwVuMeterComponent implements OnInit {
     );
   }
 
+  private static readonly UNLIT: Record<'solid' | 'retro' | 'light', string> = {
+    solid: 'bg-slate-100 dark:bg-slate-800',
+    retro: 'bg-amber-100 dark:bg-amber-900/30',
+    light: 'bg-slate-200',
+  };
+
+  // Solid zone colours (segments and the peak-hold marker, which sits on unlit segments)
+  private static readonly LIT: Record<VuMeterVariant, Record<MeterSegment['color'], string>> = {
+    led: { green: 'bg-emerald-500', yellow: 'bg-amber-400', red: 'bg-red-500' },
+    highContrast: { green: 'bg-emerald-500', yellow: 'bg-amber-400', red: 'bg-red-500' },
+    gradient: {
+      green: 'bg-emerald-700 dark:bg-emerald-400',
+      yellow: 'bg-amber-700 dark:bg-amber-300',
+      red: 'bg-red-600 dark:bg-red-400',
+    },
+    solid: {
+      green: 'bg-emerald-700 dark:bg-emerald-500',
+      yellow: 'bg-amber-700 dark:bg-amber-400',
+      red: 'bg-red-600 dark:bg-red-500',
+    },
+    retro: {
+      green: 'bg-emerald-700 dark:bg-emerald-600',
+      yellow: 'bg-amber-700 dark:bg-amber-500',
+      red: 'bg-red-600 dark:bg-red-500',
+    },
+    light: { green: 'bg-emerald-700', yellow: 'bg-amber-700', red: 'bg-red-600' },
+  };
+
+  private litColors(): Record<MeterSegment['color'], string> {
+    return TwVuMeterComponent.LIT[this.variant()];
+  }
+
   protected peakClasses(peakValue: number): string {
-    const percentage = (peakValue / this.max()) * 100;
+    const percentage = this.toPercent(peakValue);
+    const colors = this.litColors();
     if (percentage >= this.redThreshold()) {
-      return 'bg-red-500';
+      return colors.red;
     }
     if (percentage >= this.yellowThreshold()) {
-      return 'bg-amber-400';
+      return colors.yellow;
     }
-    return 'bg-emerald-500';
+    return colors.green;
   }
 
   // Public methods
@@ -341,8 +441,8 @@ export class TwVuMeterComponent implements OnInit {
       this.channelValues.set(values);
     } else if (mode === 'rms') {
       // For RMS mode, add sample to buffer and recalculate
-      this.addSampleToRmsBuffer(normalizedValue / this.max(), channel);
-      const rmsValue = this.calculateRmsFromBuffer(channel) * this.max();
+      this.addSampleToRmsBuffer(this.toPercent(normalizedValue) / 100, channel);
+      const rmsValue = this.fromNormalized(this.calculateRmsFromBuffer(channel));
       const values = [...this.channelValues()];
       values[channel] = rmsValue;
       this.channelValues.set(values);
@@ -352,8 +452,8 @@ export class TwVuMeterComponent implements OnInit {
       values[channel] = normalizedValue;
       this.channelValues.set(values);
 
-      this.addSampleToRmsBuffer(normalizedValue / this.max(), channel);
-      const rmsValue = this.calculateRmsFromBuffer(channel) * this.max();
+      this.addSampleToRmsBuffer(this.toPercent(normalizedValue) / 100, channel);
+      const rmsValue = this.fromNormalized(this.calculateRmsFromBuffer(channel));
       const rmsVals = [...this.rmsValues()];
       rmsVals[channel] = rmsValue;
       this.rmsValues.set(rmsVals);
@@ -365,7 +465,7 @@ export class TwVuMeterComponent implements OnInit {
     }
 
     // Check for clip
-    if (this.showClip() && (normalizedValue / this.max()) * 100 >= this.clipThreshold()) {
+    if (this.showClip() && this.toPercent(normalizedValue) >= this.clipThreshold()) {
       this.setClip(channel);
     }
   }
@@ -379,19 +479,19 @@ export class TwVuMeterComponent implements OnInit {
 
     // Calculate peak from samples
     let peak = 0;
-    for (let i = 0; i < samples.length; i++) {
-      const abs = Math.abs(samples[i]);
+    for (const sample of samples) {
+      const abs = Math.abs(sample);
       if (abs > peak) peak = abs;
     }
-    const peakValue = peak * this.max();
+    const peakValue = this.fromNormalized(Math.min(1, peak));
 
     // Calculate RMS from samples
     let sumSquares = 0;
-    for (let i = 0; i < samples.length; i++) {
-      sumSquares += samples[i] * samples[i];
+    for (const sample of samples) {
+      sumSquares += sample * sample;
     }
     const rms = Math.sqrt(sumSquares / samples.length);
-    const rmsValue = rms * this.max();
+    const rmsValue = this.fromNormalized(Math.min(1, rms));
 
     if (mode === 'peak') {
       const values = [...this.channelValues()];
@@ -418,7 +518,7 @@ export class TwVuMeterComponent implements OnInit {
     }
 
     // Check for clip
-    if (this.showClip() && (peakValue / this.max()) * 100 >= this.clipThreshold()) {
+    if (this.showClip() && this.toPercent(peakValue) >= this.clipThreshold()) {
       this.setClip(channel);
     }
   }
@@ -444,14 +544,14 @@ export class TwVuMeterComponent implements OnInit {
    * Get the current RMS value for a channel (useful for external display)
    */
   getRmsValue(channel = 0): number {
-    return this.rmsValues()[channel] ?? 0;
+    return this.rmsValues()[channel] ?? this.min();
   }
 
   /**
    * Get the current peak value for a channel
    */
   getPeakValue(channel = 0): number {
-    return this.peakValues()[channel] ?? 0;
+    return this.peakValues()[channel] ?? this.min();
   }
 
   private addSampleToRmsBuffer(sample: number, channel: number): void {
@@ -460,44 +560,51 @@ export class TwVuMeterComponent implements OnInit {
     }
     this.rmsBuffers[channel][this.rmsWriteIndices[channel]] = sample;
     this.rmsWriteIndices[channel] = (this.rmsWriteIndices[channel] + 1) % RMS_WINDOW_SIZE;
+    this.rmsSampleCounts[channel] = Math.min(
+      RMS_WINDOW_SIZE,
+      (this.rmsSampleCounts[channel] ?? 0) + 1
+    );
   }
 
   private calculateRmsFromBuffer(channel: number): number {
     const buffer = this.rmsBuffers[channel];
-    if (!buffer) return 0;
+    const count = this.rmsSampleCounts[channel] ?? 0;
+    if (!buffer || count === 0) return 0;
 
     let sumSquares = 0;
-    for (let i = 0; i < buffer.length; i++) {
-      sumSquares += buffer[i] * buffer[i];
+    for (const element of buffer) {
+      sumSquares += element * element;
     }
-    return Math.sqrt(sumSquares / buffer.length);
+    // Unwritten slots are zero, so only the recorded samples count towards the mean
+    return Math.sqrt(sumSquares / count);
   }
 
   private updatePeak(value: number, channel: number): void {
     const peaks = [...this.peakValues()];
-    if (value > peaks[channel]) {
+    // Channels beyond the initial mono slot start out undefined
+    if (value > (peaks[channel] ?? this.min())) {
       peaks[channel] = value;
       this.peakValues.set(peaks);
 
-      // Reset decay timer
-      if (this.peakDecayTimers[channel]) {
-        clearTimeout(this.peakDecayTimers[channel]);
-      }
-
-      this.peakDecayTimers[channel] = setTimeout(() => {
-        // Peak will decay via the interval in ngOnInit
-      }, this.peakHoldTime());
+      // Hold the new peak for peakHoldTime before decay may start
+      this.peakHoldUntil[channel] = Date.now() + this.peakHoldTime();
     }
   }
 
   private decayPeaks(): void {
     const peaks = [...this.peakValues()];
+
+    // Nothing to do while the meter is idle
+    if (peaks.every(peak => peak <= this.min())) return;
+
     const values = this.channelValues();
+    const now = Date.now();
     let changed = false;
 
     peaks.forEach((peak, i) => {
-      if (peak > values[i]) {
-        peaks[i] = Math.max(values[i], peak - this.max() * this.peakDecayRate());
+      // Honor the hold period: no decay until it has elapsed
+      if (peak > (values[i] ?? this.min()) && now >= (this.peakHoldUntil[i] ?? 0)) {
+        peaks[i] = Math.max(values[i] ?? this.min(), peak - this.range() * this.peakDecayRate());
         changed = true;
       }
     });
@@ -509,11 +616,16 @@ export class TwVuMeterComponent implements OnInit {
 
   private decayRms(): void {
     const rmsVals = [...this.rmsValues()];
+
+    // Nothing to do while the meter is idle
+    const min = this.min();
+    if (rmsVals.every(rms => rms <= min)) return;
+
     let changed = false;
 
     rmsVals.forEach((rms, i) => {
-      if (rms > 0) {
-        rmsVals[i] = Math.max(0, rms - this.max() * this.rmsDecayRate());
+      if (rms > min) {
+        rmsVals[i] = Math.max(min, rms - this.range() * this.rmsDecayRate());
         changed = true;
       }
     });
@@ -543,21 +655,22 @@ export class TwVuMeterComponent implements OnInit {
   }
 
   reset(): void {
-    this.channelValues.set(this.channels().map(() => 0));
-    this.peakValues.set(this.channels().map(() => 0));
-    this.rmsValues.set(this.channels().map(() => 0));
+    const min = this.min();
+    this.channelValues.set(this.channels().map(() => min));
+    this.peakValues.set(this.channels().map(() => min));
+    this.rmsValues.set(this.channels().map(() => min));
     this.resetAllClips();
 
     // Clear RMS buffers
     this.rmsBuffers.forEach(buffer => buffer.fill(0));
     this.rmsWriteIndices = [0, 0];
+    this.rmsSampleCounts = [0, 0];
   }
 
   /**
    * Get RMS display position (percentage) for rendering
    */
   protected getRmsPosition(channel: number): number {
-    const rms = this.rmsValues()[channel] ?? 0;
-    return (rms / this.max()) * 100;
+    return this.toPercent(this.rmsValues()[channel] ?? this.min());
   }
 }

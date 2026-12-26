@@ -2,7 +2,11 @@ import { Component, signal, ViewChild } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { TwAccordionComponent, TwAccordionItemComponent } from './accordion.component';
+import {
+  TwAccordionComponent,
+  TwAccordionHeaderDirective,
+  TwAccordionItemComponent,
+} from './accordion.component';
 
 @Component({
   template: `
@@ -88,6 +92,23 @@ describe('TwAccordionComponent', () => {
       const innerDiv = accordionEl.querySelector('div');
       expect(innerDiv?.className).not.toContain('divide-y');
     });
+
+    it('should re-propagate variant changes to items', () => {
+      component.variant.set('separated');
+      fixture.detectChanges();
+      fixture.detectChanges();
+
+      const items = fixture.debugElement.queryAll(By.directive(TwAccordionItemComponent));
+      const itemWrapper = items[0].nativeElement.querySelector('div');
+      expect(itemWrapper?.className).toContain('bg-slate-50');
+
+      component.variant.set('bordered');
+      fixture.detectChanges();
+      fixture.detectChanges();
+
+      expect(itemWrapper?.className).toContain('border');
+      expect(itemWrapper?.className).not.toContain('bg-slate-50');
+    });
   });
 
   describe('single mode (allowMultiple=false)', () => {
@@ -97,7 +118,7 @@ describe('TwAccordionComponent', () => {
       header.nativeElement.click();
       fixture.detectChanges();
 
-      const content = items[0].query(By.css('[class*="pb-4"]'));
+      const content = items[0].query(By.css('[role="region"]:not([hidden])'));
       expect(content).toBeTruthy();
     });
 
@@ -113,8 +134,22 @@ describe('TwAccordionComponent', () => {
       fixture.detectChanges();
 
       // First item should be closed (no content visible)
-      const firstItemContent = items[0].nativeElement.querySelector('[class*="pb-4"]');
+      const firstItemContent = items[0].nativeElement.querySelector(
+        '[role="region"]:not([hidden])'
+      );
       expect(firstItemContent).toBeNull();
+    });
+
+    it('should emit openChange(false) for an item closed by opening another', () => {
+      const items = fixture.debugElement.queryAll(By.directive(TwAccordionItemComponent));
+      items[0].query(By.css('button')).nativeElement.click();
+      fixture.detectChanges();
+      expect(component.item1ChangeValue).toBe(true);
+
+      items[1].query(By.css('button')).nativeElement.click();
+      fixture.detectChanges();
+      // Keeps an `[(open)]` binding on the first item in sync
+      expect(component.item1ChangeValue).toBe(false);
     });
   });
 
@@ -136,8 +171,8 @@ describe('TwAccordionComponent', () => {
       fixture.detectChanges();
 
       // Both items should have content visible
-      const firstContent = items[0].query(By.css('[class*="pb-4"]'));
-      const secondContent = items[1].query(By.css('[class*="pb-4"]'));
+      const firstContent = items[0].query(By.css('[role="region"]:not([hidden])'));
+      const secondContent = items[1].query(By.css('[role="region"]:not([hidden])'));
       expect(firstContent).toBeTruthy();
       expect(secondContent).toBeTruthy();
     });
@@ -154,7 +189,7 @@ describe('TwAccordionComponent', () => {
       fixture.detectChanges();
 
       const items = fixture.debugElement.queryAll(By.directive(TwAccordionItemComponent));
-      const content = items[1].query(By.css('[class*="pb-4"]'));
+      const content = items[1].query(By.css('[role="region"]:not([hidden])'));
       expect(content).toBeTruthy();
     });
   });
@@ -167,7 +202,7 @@ describe('TwAccordionComponent', () => {
       disabledHeader.nativeElement.click();
       fixture.detectChanges();
 
-      const content = items[2].query(By.css('[class*="pb-4"]'));
+      const content = items[2].query(By.css('[role="region"]:not([hidden])'));
       expect(content).toBeNull();
     });
 
@@ -175,6 +210,69 @@ describe('TwAccordionComponent', () => {
       const items = fixture.debugElement.queryAll(By.directive(TwAccordionItemComponent));
       const disabledHeader = items[2].query(By.css('button'));
       expect(disabledHeader.nativeElement.className).toContain('cursor-not-allowed');
+    });
+
+    it('should disable the header button and set aria-disabled', () => {
+      const items = fixture.debugElement.queryAll(By.directive(TwAccordionItemComponent));
+      const disabledHeader = items[2].query(By.css('button')).nativeElement as HTMLButtonElement;
+
+      expect(disabledHeader.disabled).toBe(true);
+      expect(disabledHeader.getAttribute('aria-disabled')).toBe('true');
+
+      const enabledHeader = items[0].query(By.css('button')).nativeElement as HTMLButtonElement;
+      expect(enabledHeader.disabled).toBe(false);
+      expect(enabledHeader.getAttribute('aria-disabled')).toBe('false');
+    });
+  });
+
+  describe('accessibility wiring', () => {
+    it('should link the header button to the panel via aria-controls', () => {
+      const items = fixture.debugElement.queryAll(By.directive(TwAccordionItemComponent));
+      const header = items[0].query(By.css('button')).nativeElement as HTMLButtonElement;
+
+      header.click();
+      fixture.detectChanges();
+
+      const panel = items[0].nativeElement.querySelector('[role="region"]') as HTMLElement;
+      expect(panel).toBeTruthy();
+      expect(header.id).toBeTruthy();
+      expect(panel.id).toBeTruthy();
+      expect(header.getAttribute('aria-controls')).toBe(panel.id);
+      expect(panel.getAttribute('aria-labelledby')).toBe(header.id);
+    });
+
+    it('should keep aria-controls resolvable while the item is collapsed', () => {
+      const items = fixture.debugElement.queryAll(By.directive(TwAccordionItemComponent));
+      const header = items[0].query(By.css('button')).nativeElement as HTMLButtonElement;
+
+      expect(header.getAttribute('aria-expanded')).toBe('false');
+      const controlsId = header.getAttribute('aria-controls');
+      const panel = items[0].nativeElement.querySelector(`#${controlsId}`) as HTMLElement;
+      expect(panel).toBeTruthy();
+      expect(panel.hidden).toBe(true);
+    });
+
+    it('should wrap each header button in a level-3 heading by default', () => {
+      const items = fixture.debugElement.queryAll(By.directive(TwAccordionItemComponent));
+      for (const item of items) {
+        const button = item.query(By.css('button')).nativeElement as HTMLButtonElement;
+        const heading = button.parentElement!;
+        expect(heading.getAttribute('role')).toBe('heading');
+        expect(heading.getAttribute('aria-level')).toBe('3');
+        expect(heading.children.length).toBe(1);
+      }
+    });
+
+    it('should set aria-expanded on the header button', () => {
+      const items = fixture.debugElement.queryAll(By.directive(TwAccordionItemComponent));
+      const header = items[0].query(By.css('button')).nativeElement as HTMLButtonElement;
+
+      expect(header.getAttribute('aria-expanded')).toBe('false');
+
+      header.click();
+      fixture.detectChanges();
+
+      expect(header.getAttribute('aria-expanded')).toBe('true');
     });
   });
 });
@@ -240,5 +338,116 @@ describe('TwAccordionItemComponent', () => {
     fixture.detectChanges();
 
     expect(component.item1ChangeValue).toBe(true);
+  });
+});
+
+@Component({
+  template: `
+    <tw-accordion>
+      <tw-accordion-item value="custom" itemTitle="Fallback Title">
+        <span twAccordionHeader class="custom-header">Custom Header</span>
+        Content
+      </tw-accordion-item>
+    </tw-accordion>
+  `,
+  standalone: true,
+  imports: [TwAccordionComponent, TwAccordionItemComponent, TwAccordionHeaderDirective],
+})
+class CustomHeaderHostComponent {}
+
+describe('TwAccordionItemComponent with custom header', () => {
+  let fixture: ComponentFixture<CustomHeaderHostComponent>;
+  let itemEl: HTMLElement;
+
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({
+      imports: [CustomHeaderHostComponent],
+    }).compileComponents();
+
+    fixture = TestBed.createComponent(CustomHeaderHostComponent);
+    fixture.detectChanges();
+    itemEl = fixture.debugElement.query(By.directive(TwAccordionItemComponent)).nativeElement;
+  });
+
+  it('should render the projected header content', () => {
+    const header = itemEl.querySelector('.custom-header');
+    expect(header).toBeTruthy();
+    expect(header?.textContent).toContain('Custom Header');
+  });
+
+  it('should not render the itemTitle alongside the custom header', () => {
+    expect(itemEl.textContent).not.toContain('Fallback Title');
+  });
+});
+
+@Component({
+  template: `
+    <tw-accordion>
+      <tw-accordion-item itemTitle="First">One</tw-accordion-item>
+      <tw-accordion-item itemTitle="Second">Two</tw-accordion-item>
+    </tw-accordion>
+  `,
+  standalone: true,
+  imports: [TwAccordionComponent, TwAccordionItemComponent],
+})
+class NoValueHostComponent {}
+
+describe('TwAccordionComponent with items without a value', () => {
+  it('should start with every item collapsed when no defaultValue is set', async () => {
+    await TestBed.configureTestingModule({ imports: [NoValueHostComponent] }).compileComponents();
+    const fixture = TestBed.createComponent(NoValueHostComponent);
+    fixture.detectChanges();
+
+    const headers = fixture.debugElement.queryAll(By.css('tw-accordion-item button'));
+    expect(headers.length).toBe(2);
+    for (const header of headers) {
+      expect(header.nativeElement.getAttribute('aria-expanded')).toBe('false');
+    }
+  });
+});
+
+@Component({
+  template: `
+    <tw-accordion [headingLevel]="accordionLevel()">
+      <tw-accordion-item value="a" itemTitle="A">A</tw-accordion-item>
+      <tw-accordion-item value="b" itemTitle="B">B</tw-accordion-item>
+    </tw-accordion>
+    <tw-accordion>
+      <tw-accordion-item value="c" itemTitle="C" [headingLevel]="itemLevel()">C</tw-accordion-item>
+    </tw-accordion>
+  `,
+  standalone: true,
+  imports: [TwAccordionComponent, TwAccordionItemComponent],
+})
+class HeadingLevelHostComponent {
+  accordionLevel = signal<number>(2);
+  itemLevel = signal<number>(4);
+}
+
+describe('TwAccordion headingLevel', () => {
+  let fixture: ComponentFixture<HeadingLevelHostComponent>;
+
+  const levels = () =>
+    [...(fixture.nativeElement as HTMLElement).querySelectorAll('[role="heading"]')].map(h =>
+      h.getAttribute('aria-level')
+    );
+
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({
+      imports: [HeadingLevelHostComponent],
+    }).compileComponents();
+    fixture = TestBed.createComponent(HeadingLevelHostComponent);
+    fixture.detectChanges();
+  });
+
+  it('applies the accordion level to all items and honours an item-level override', () => {
+    expect(levels()).toEqual(['2', '2', '4']);
+  });
+
+  it('updates when the level changes and falls back to 3 for out-of-range values', () => {
+    fixture.componentInstance.accordionLevel.set(5);
+    fixture.componentInstance.itemLevel.set(9);
+    fixture.detectChanges();
+    expect(levels()).toEqual(['5', '5', '3']);
   });
 });

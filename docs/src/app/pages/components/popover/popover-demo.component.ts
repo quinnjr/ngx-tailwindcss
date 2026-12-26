@@ -1,6 +1,6 @@
 import { Component } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { TwPopoverComponent, TwButtonComponent } from '@pegasusheavy/ngx-tailwindcss';
+import { TwPopoverComponent, TwButtonComponent } from 'ngx-tailwindcss';
 import { DemoSectionComponent, PageHeaderComponent } from '../../../shared/demo-section.component';
 
 @Component({
@@ -35,6 +35,9 @@ export class PopoverDemoComponent {
   <tw-button twPopoverTrigger>Click to open</tw-button>
   <div>...</div>
 </tw-popover>
-<tw-popover trigger="hover">...</tw-popover>`;
+<tw-popover trigger="hover">...</tw-popover>
+
+<!-- click / manual: role="dialog" panel; trigger gets aria-haspopup="dialog" + aria-expanded -->
+<!-- hover / focus: role="tooltip" panel; trigger gets aria-describedby while open -->`;
 }
 

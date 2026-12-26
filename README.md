@@ -1,4 +1,4 @@
-# @pegasus-heavy/ngx-tailwindcss
+# ngx-tailwindcss
 
 A highly customizable Angular component library designed for **Tailwind CSS 4+**. This library provides beautiful, accessible UI components that leverage Tailwind's utility-first approach while giving you complete control over styling.
 
@@ -7,22 +7,38 @@ A highly customizable Angular component library designed for **Tailwind CSS 4+**
 - 🎨 **Fully Customizable** - Override any styling through class props or global configuration
 - 🌊 **Tailwind CSS 4+ Ready** - Built for the latest Tailwind with CSS-first configuration
 - ♿ **Accessible** - WCAG compliant with proper ARIA attributes and keyboard navigation
-- 📦 **Tree-Shakeable** - Import only what you need with secondary entry points
+- 📦 **Tree-Shakeable** - Standalone components can be imported individually, so bundlers keep only what you use
 - 🔧 **No Bundled CSS** - Your Tailwind config, your rules
 - ⚡ **Standalone Components** - No NgModule required, works with Angular 19+
 
 ## Installation
 
 ```bash
-pnpm add @pegasus-heavy/ngx-tailwindcss
+pnpm add @quinnjr/ngx-tailwindcss
 # or
-npm install @pegasus-heavy/ngx-tailwindcss
+npm install @quinnjr/ngx-tailwindcss
 ```
 
 ### Peer Dependencies
 
-```bash
-pnpm add @angular/cdk
+The library requires `@angular/core`, `@angular/common`, `@angular/forms`, `@angular/animations` (Angular 19+) and `rxjs`, which an Angular application already has. `@angular/cdk` is **not** required; it, `@tauri-apps/*` and `electron` are optional peers used only by the native/desktop integrations you opt into.
+
+### Animations Provider
+
+`tw-modal` (and `tw-confirm-dialog`, which renders a `tw-modal`) and `tw-overlay` use Angular animations. Register an animations provider in your application config, otherwise opening one of them throws `NG05105: Unexpected synthetic property ... found`:
+
+```typescript
+// app.config.ts
+import { ApplicationConfig } from '@angular/core';
+import { provideAnimationsAsync } from '@angular/platform-browser/animations/async';
+
+export const appConfig: ApplicationConfig = {
+  providers: [
+    provideAnimationsAsync(),
+    // or provideAnimations() from '@angular/platform-browser/animations',
+    // or provideNoopAnimations() to disable the transitions entirely
+  ],
+};
 ```
 
 ## Tailwind CSS Configuration
@@ -39,7 +55,7 @@ Add the library's component templates to your Tailwind content configuration so 
 /* app.css or styles.css */
 @import "tailwindcss";
 
-@source "../node_modules/@pegasus-heavy/ngx-tailwindcss/**/*.{js,mjs}";
+@source "../node_modules/@quinnjr/ngx-tailwindcss/**/*.{js,mjs}";
 ```
 
 **For Tailwind CSS 3.x (tailwind.config.js):**
@@ -49,7 +65,7 @@ Add the library's component templates to your Tailwind content configuration so 
 module.exports = {
   content: [
     "./src/**/*.{html,ts}",
-    "./node_modules/@pegasus-heavy/ngx-tailwindcss/**/*.{js,mjs}",
+    "./node_modules/@quinnjr/ngx-tailwindcss/**/*.{js,mjs}",
   ],
   // ... rest of your config
 };
@@ -60,32 +76,36 @@ module.exports = {
 Import components directly in your Angular components:
 
 ```typescript
+// example.component.ts
 import { Component } from '@angular/core';
 import {
   TwButtonComponent,
   TwCardComponent,
   TwCardBodyDirective
-} from '@pegasus-heavy/ngx-tailwindcss';
+} from '@quinnjr/ngx-tailwindcss';
 
 @Component({
   selector: 'app-example',
   standalone: true,
   imports: [TwButtonComponent, TwCardComponent, TwCardBodyDirective],
-  template: `
-    <tw-card>
-      <tw-card-body>
-        <tw-button variant="primary">Click me!</tw-button>
-      </tw-card-body>
-    </tw-card>
-  `,
+  templateUrl: './example.component.html',
 })
 export class ExampleComponent {}
+```
+
+```html
+<!-- example.component.html -->
+<tw-card>
+  <tw-card-body>
+    <tw-button variant="primary">Click me!</tw-button>
+  </tw-card-body>
+</tw-card>
 ```
 
 Or import everything at once:
 
 ```typescript
-import { TW_ALL } from '@pegasus-heavy/ngx-tailwindcss';
+import { TW_ALL } from '@quinnjr/ngx-tailwindcss';
 
 @Component({
   imports: [...TW_ALL],
@@ -100,7 +120,7 @@ Customize default styles and behavior globally:
 ```typescript
 // app.config.ts
 import { ApplicationConfig } from '@angular/core';
-import { provideTwConfig } from '@pegasus-heavy/ngx-tailwindcss';
+import { provideTwConfig } from '@quinnjr/ngx-tailwindcss';
 
 export const appConfig: ApplicationConfig = {
   providers: [
@@ -125,6 +145,7 @@ export const appConfig: ApplicationConfig = {
 <tw-button variant="primary">Primary</tw-button>
 <tw-button variant="danger" size="lg">Large Danger</tw-button>
 <tw-button variant="outline" [loading]="isLoading">Submit</tw-button>
+<tw-button type="submit">Save</tw-button> <!-- submits the enclosing <form> -->
 <tw-button variant="ghost" [iconOnly]="true">
   <svg twButtonIcon>...</svg>
 </tw-button>
@@ -133,6 +154,7 @@ export const appConfig: ApplicationConfig = {
 **Props:**
 - `variant`: `'primary' | 'secondary' | 'success' | 'warning' | 'danger' | 'info' | 'ghost' | 'outline' | 'link'`
 - `size`: `'xs' | 'sm' | 'md' | 'lg' | 'xl'`
+- `type`: `'button' | 'submit' | 'reset'` (default `'button'`); `submit`/`reset` act on the enclosing `<form>`
 - `disabled`, `loading`, `fullWidth`, `iconOnly`: `boolean`
 - `classOverride`: Additional classes to merge
 - `classReplace`: Complete class replacement
@@ -183,7 +205,7 @@ export const appConfig: ApplicationConfig = {
 <tw-badge variant="success">Active</tw-badge>
 <tw-badge variant="warning" badgeStyle="soft">Pending</tw-badge>
 <tw-badge variant="danger" badgeStyle="dot">Offline</tw-badge>
-<tw-badge variant="info" [pill]="true" [removable]="true" [remove]="onRemove">
+<tw-badge variant="info" [pill]="true" [removable]="true" (remove)="onRemove()">
   Tag
 </tw-badge>
 ```
@@ -297,7 +319,12 @@ export const appConfig: ApplicationConfig = {
 </div>
 ```
 
+Conflict resolution is a lightweight, tailwind-merge-style approximation: it handles common utility conflicts (spacing, colors, sizing, and the like) but does not cover every Tailwind edge case — see the docs for details.
+
 ## Customization Examples
+
+`classOverride` is available on most components; `classReplace` is currently supported on `tw-button` and `tw-card` only.
+On `tw-button`, `a[tw-button]`, `tw-badge`, `tw-alert`, `tw-card` and `tw-card-horizontal` a plain `class` attribute or `[class]` binding (string, array, `Set` or `{ class: condition }` object) is merged the same way, so `class="bg-sky-700 text-white"` replaces the variant colours; `classOverride` is applied after `class` and wins over it.
 
 ### Per-Component Override
 
@@ -320,7 +347,7 @@ export const appConfig: ApplicationConfig = {
 ### Using the Class Service
 
 ```typescript
-import { TwClassService } from '@pegasus-heavy/ngx-tailwindcss';
+import { TwClassService } from '@quinnjr/ngx-tailwindcss';
 
 @Component({...})
 export class MyComponent {
@@ -336,7 +363,11 @@ export class MyComponent {
 }
 ```
 
+## Development
+
+Installing dependencies no longer builds the library automatically — run `pnpm run build` before starting the docs app (or anything else that consumes `dist/ngx-tailwindcss`).
+
 ## License
 
-MIT © Pegasus Heavy Industries LLC
+MIT © Joseph R Quinn
 

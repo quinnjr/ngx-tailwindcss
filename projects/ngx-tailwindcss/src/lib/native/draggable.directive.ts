@@ -1,13 +1,11 @@
 import {
   Directive,
   ElementRef,
+  HostBinding,
+  HostListener,
   inject,
   input,
   output,
-  OnInit,
-  OnDestroy,
-  HostBinding,
-  HostListener,
 } from '@angular/core';
 import { DragData } from './native.types';
 
@@ -23,7 +21,7 @@ import { DragData } from './native.types';
   selector: '[twDraggable]',
   standalone: true,
 })
-export class TwDraggableDirective implements OnInit, OnDestroy {
+export class TwDraggableDirective {
   private readonly elementRef = inject(ElementRef<HTMLElement>);
 
   // Inputs
@@ -41,7 +39,7 @@ export class TwDraggableDirective implements OnInit, OnDestroy {
   @HostBinding('attr.draggable')
   protected get isDraggable(): boolean {
     const value = this.twDraggable();
-    return value === '' || value === true;
+    return value === '' || value;
   }
 
   @HostBinding('class.tw-draggable')
@@ -50,15 +48,6 @@ export class TwDraggableDirective implements OnInit, OnDestroy {
   @HostBinding('class.cursor-grab')
   protected get cursorClass(): boolean {
     return this.isDraggable;
-  }
-
-  public ngOnInit(): void {
-    const el = this.elementRef.nativeElement;
-    el.style.touchAction = 'none';
-  }
-
-  public ngOnDestroy(): void {
-    // Cleanup if needed
   }
 
   @HostListener('dragstart', ['$event'])

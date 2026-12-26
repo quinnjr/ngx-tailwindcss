@@ -1,77 +1,149 @@
-<div [class]="containerClasses()" role="menu">
-  @for (item of items; track item.id ?? $index) {
-    @if (item.separator) {
-      <div [class]="separatorClasses()"></div>
-    } @else if (item.items && item.items.length > 0) {
-      <!-- Submenu -->
-      <div class="relative" (mouseenter)="onSubmenuEnter(item)" (mouseleave)="onSubmenuLeave()">
+<div [class]="containerClasses()" role="menu" (keydown)="onMenuKeydown($event)">
+  @for (item of items(); track item.id ?? $index) {
+    @if (item.visible !== false) {
+      @if (item.separator) {
+        <div [class]="separatorClasses()"></div>
+      } @else if (item.items && item.items.length > 0) {
+        <!-- Submenu -->
+        <div
+          class="relative"
+          (mouseenter)="onSubmenuEnter(item)"
+          (mouseleave)="onSubmenuLeave(submenuTrigger)"
+        >
+          <button
+            #submenuTrigger
+            type="button"
+            [class]="itemClasses(item)"
+            [disabled]="item.disabled"
+            role="menuitem"
+            aria-haspopup="true"
+            [attr.aria-expanded]="openSubmenu() === item"
+            (click)="onSubmenuEnter(item)"
+            (keydown.arrowright)="openSubmenuFromKeyboard(item, $event)"
+            (keydown.enter)="openSubmenuFromKeyboard(item, $event)"
+            (keydown.space)="openSubmenuFromKeyboard(item, $event)"
+          >
+            @if (item.icon) {
+              <ng-container *ngTemplateOutlet="item.icon"></ng-container>
+            }
+            <span class="flex-1">{{ item.label }}</span>
+            <svg
+              class="w-4 h-4 text-slate-500 dark:text-slate-400"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+            >
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="2"
+                d="M9 5l7 7-7 7"
+              />
+            </svg>
+          </button>
+          @if (openSubmenu() === item) {
+            <div
+              [class]="submenuClasses()"
+              role="menu"
+              [attr.aria-label]="item.label || null"
+              (keydown.arrowleft)="closeSubmenuToTrigger(submenuTrigger, $event)"
+              (keydown.escape)="closeSubmenuToTrigger(submenuTrigger, $event)"
+            >
+              @for (subItem of item.items; track subItem.id ?? $index) {
+                @if (subItem.visible !== false) {
+                  @if (subItem.separator) {
+                    <div [class]="separatorClasses()"></div>
+                  } @else if (itemHref(subItem); as href) {
+                    <a
+                      [href]="href"
+                      [class]="itemClasses(subItem)"
+                      [attr.aria-disabled]="subItem.disabled ? 'true' : null"
+                      role="menuitem"
+                      (click)="onLinkClick(subItem, $event)"
+                    >
+                      @if (subItem.icon) {
+                        <ng-container *ngTemplateOutlet="subItem.icon"></ng-container>
+                      }
+                      <span>{{ subItem.label }}</span>
+                      @if (subItem.shortcut) {
+                        <span
+                          class="ml-auto text-xs text-slate-500 dark:text-slate-400 dark:group-hover:text-slate-300 dark:group-focus:text-slate-300"
+                          >{{ subItem.shortcut }}</span
+                        >
+                      }
+                    </a>
+                  } @else {
+                    <button
+                      type="button"
+                      [class]="itemClasses(subItem)"
+                      [disabled]="subItem.disabled"
+                      role="menuitem"
+                      (click)="onItemClick(subItem)"
+                    >
+                      @if (subItem.icon) {
+                        <ng-container *ngTemplateOutlet="subItem.icon"></ng-container>
+                      }
+                      <span>{{ subItem.label }}</span>
+                      @if (subItem.shortcut) {
+                        <span
+                          class="ml-auto text-xs text-slate-500 dark:text-slate-400 dark:group-hover:text-slate-300 dark:group-focus:text-slate-300"
+                          >{{ subItem.shortcut }}</span
+                        >
+                      }
+                    </button>
+                  }
+                }
+              }
+            </div>
+          }
+        </div>
+      } @else if (itemHref(item); as href) {
+        <!-- Link item -->
+        <a
+          [href]="href"
+          [class]="itemClasses(item)"
+          [attr.aria-disabled]="item.disabled ? 'true' : null"
+          role="menuitem"
+          (click)="onLinkClick(item, $event)"
+        >
+          @if (item.icon) {
+            <ng-container *ngTemplateOutlet="item.icon"></ng-container>
+          }
+          <span>{{ item.label }}</span>
+          @if (item.shortcut) {
+            <span
+              class="ml-auto text-xs text-slate-500 dark:text-slate-400 dark:group-hover:text-slate-300 dark:group-focus:text-slate-300"
+              >{{ item.shortcut }}</span
+            >
+          }
+          @if (item.badge) {
+            <span [class]="badgeClasses()">{{ item.badge }}</span>
+          }
+        </a>
+      } @else {
+        <!-- Regular item -->
         <button
           type="button"
           [class]="itemClasses(item)"
           [disabled]="item.disabled"
           role="menuitem"
-          aria-haspopup="true"
-          [attr.aria-expanded]="openSubmenu() === item"
+          (click)="onItemClick(item)"
         >
           @if (item.icon) {
             <ng-container *ngTemplateOutlet="item.icon"></ng-container>
           }
-          <span class="flex-1">{{ item.label }}</span>
-          <svg class="w-4 h-4 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              stroke-width="2"
-              d="M9 5l7 7-7 7"
-            />
-          </svg>
+          <span>{{ item.label }}</span>
+          @if (item.shortcut) {
+            <span
+              class="ml-auto text-xs text-slate-500 dark:text-slate-400 dark:group-hover:text-slate-300 dark:group-focus:text-slate-300"
+              >{{ item.shortcut }}</span
+            >
+          }
+          @if (item.badge) {
+            <span [class]="badgeClasses()">{{ item.badge }}</span>
+          }
         </button>
-        @if (openSubmenu() === item) {
-          <div [class]="submenuClasses()">
-            @for (subItem of item.items; track subItem.id ?? $index) {
-              @if (subItem.separator) {
-                <div [class]="separatorClasses()"></div>
-              } @else {
-                <button
-                  type="button"
-                  [class]="itemClasses(subItem)"
-                  [disabled]="subItem.disabled"
-                  role="menuitem"
-                  (click)="onItemClick(subItem)"
-                >
-                  @if (subItem.icon) {
-                    <ng-container *ngTemplateOutlet="subItem.icon"></ng-container>
-                  }
-                  <span>{{ subItem.label }}</span>
-                  @if (subItem.shortcut) {
-                    <span class="ml-auto text-xs text-slate-400">{{ subItem.shortcut }}</span>
-                  }
-                </button>
-              }
-            }
-          </div>
-        }
-      </div>
-    } @else {
-      <!-- Regular item -->
-      <button
-        type="button"
-        [class]="itemClasses(item)"
-        [disabled]="item.disabled"
-        role="menuitem"
-        (click)="onItemClick(item)"
-      >
-        @if (item.icon) {
-          <ng-container *ngTemplateOutlet="item.icon"></ng-container>
-        }
-        <span>{{ item.label }}</span>
-        @if (item.shortcut) {
-          <span class="ml-auto text-xs text-slate-400">{{ item.shortcut }}</span>
-        }
-        @if (item.badge) {
-          <span [class]="badgeClasses()">{{ item.badge }}</span>
-        }
-      </button>
+      }
     }
   }
 </div>

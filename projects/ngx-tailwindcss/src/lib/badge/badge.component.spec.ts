@@ -72,40 +72,76 @@ describe('TwBadgeComponent', () => {
   });
 
   describe('variants', () => {
-    it('should have default neutral variant', () => {
-      expect(component.variant()).toBe('neutral');
-    });
-
     it('should apply default neutral variant classes', () => {
       const classes = badgeEl.className;
       expect(classes).toContain('bg-slate-200');
     });
+
+    it('should update classes when variant changes', () => {
+      component.variant.set('success');
+      fixture.detectChanges();
+
+      expect(badgeEl.className).toContain('bg-emerald-700');
+      expect(badgeEl.className).not.toContain('bg-slate-200');
+    });
+
+    it('should use AA-contrast text on solid warning, success and info badges', () => {
+      component.variant.set('warning');
+      fixture.detectChanges();
+      // white on amber-500 is ~2.2:1
+      expect(badgeEl.className).toContain('text-amber-950');
+      expect(badgeEl.className).not.toContain('text-white');
+
+      component.variant.set('info');
+      fixture.detectChanges();
+      expect(badgeEl.className).toContain('bg-cyan-700');
+    });
+
+    it('should use AA-contrast text on outline warning badges', () => {
+      component.badgeStyle.set('outline');
+      component.variant.set('warning');
+      fixture.detectChanges();
+      expect(badgeEl.className).toContain('text-amber-700');
+      expect(badgeEl.className).not.toContain('text-amber-600');
+    });
   });
 
   describe('styles', () => {
-    it('should have default solid style', () => {
-      expect(component.badgeStyle()).toBe('solid');
+    it('should update classes when badgeStyle changes', () => {
+      component.badgeStyle.set('outline');
+      fixture.detectChanges();
+
+      expect(badgeEl.className).toContain('bg-transparent');
+      expect(badgeEl.className).toContain('border-slate-400');
     });
   });
 
   describe('sizes', () => {
-    it('should have default md size', () => {
-      expect(component.size()).toBe('md');
-    });
-
     it('should apply md size classes', () => {
       const classes = badgeEl.className;
       expect(classes).toContain('text-xs');
     });
+
+    it('should update classes when size changes', () => {
+      component.size.set('lg');
+      fixture.detectChanges();
+
+      expect(badgeEl.className).toContain('text-sm');
+      expect(badgeEl.className).toContain('px-4');
+    });
   });
 
   describe('pill shape', () => {
-    it('should have pill false by default', () => {
-      expect(component.pill()).toBe(false);
-    });
-
     it('should apply rounded-md by default', () => {
       expect(badgeEl.className).toContain('rounded-md');
+    });
+
+    it('should apply rounded-full when pill', () => {
+      component.pill.set(true);
+      fixture.detectChanges();
+
+      expect(badgeEl.className).toContain('rounded-full');
+      expect(badgeEl.className).not.toContain('rounded-md');
     });
   });
 
@@ -153,8 +189,11 @@ describe('TwBadgeComponent', () => {
   });
 
   describe('class customization', () => {
-    it('should have empty classOverride by default', () => {
-      expect(component.classOverride()).toBe('');
+    it('should merge classOverride into host classes', () => {
+      component.classOverride.set('custom-badge-class');
+      fixture.detectChanges();
+
+      expect(badgeEl.className).toContain('custom-badge-class');
     });
   });
 });
@@ -236,5 +275,26 @@ describe('TwBadgeGroupComponent', () => {
     it('should apply flex-wrap', () => {
       expect(groupEl.className).toContain('flex-wrap');
     });
+  });
+});
+
+describe('TwBadgeComponent class attribute', () => {
+  @Component({
+    template: `<tw-badge class="bg-sky-100 text-sky-800 mt-1">Static</tw-badge>`,
+    standalone: true,
+    imports: [TwBadgeComponent],
+  })
+  class ClassHostComponent {}
+
+  it('lets a static class override the conflicting variant colours', async () => {
+    await TestBed.configureTestingModule({ imports: [ClassHostComponent] }).compileComponents();
+    const fixture = TestBed.createComponent(ClassHostComponent);
+    fixture.detectChanges();
+    const badge = fixture.debugElement.query(By.css('tw-badge')).nativeElement as HTMLElement;
+    expect(badge.classList).toContain('bg-sky-100');
+    expect(badge.classList).toContain('text-sky-800');
+    expect(badge.classList).toContain('mt-1');
+    expect(badge.classList).not.toContain('bg-slate-200');
+    expect(badge.classList).not.toContain('text-slate-800');
   });
 });

@@ -1,0 +1,107 @@
+<div
+  #container
+  [class]="containerClasses()"
+  [style.--panel-1-size]="panel1Size() + '%'"
+  [style.--panel-2-size]="panel2Size() + '%'"
+>
+  <!-- Panel 1 -->
+  <div
+    [class]="panelClasses(0)"
+    [style.flex-basis]="panel1Collapsed() ? '0%' : panel2Collapsed() ? '100%' : panel1Size() + '%'"
+    [class.hidden]="panel1Collapsed()"
+  >
+    <ng-content select="[panel1]"></ng-content>
+  </div>
+
+  <!-- Resize Handle -->
+  <div
+    [class]="handleClasses()"
+    [style.width.px]="direction() === 'horizontal' ? handleSize() : null"
+    [style.height.px]="direction() === 'vertical' ? handleSize() : null"
+    (mousedown)="startResize($event)"
+    (dblclick)="resetSize()"
+    (touchstart)="startResize($event)"
+  >
+    <!-- Focusable separator: keyboard resizing (arrows, Shift+arrows, Home/End) -->
+    <div
+      class="absolute inset-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+      role="separator"
+      tabindex="0"
+      aria-label="Resize panels"
+      [attr.aria-orientation]="direction() === 'horizontal' ? 'vertical' : 'horizontal'"
+      [attr.aria-valuenow]="panel1Size()"
+      [attr.aria-valuemin]="minPanel1Size()"
+      [attr.aria-valuemax]="maxPanel1Size()"
+      (keydown)="onHandleKeydown($event)"
+    >
+      <div [class]="handleIndicatorClasses()"></div>
+    </div>
+
+    <!-- Collapse Buttons -->
+    @if (showCollapseButtons()) {
+      <div [class]="collapseButtonsClasses()">
+        @if (panel1Config()?.collapsible) {
+          <button
+            (click)="togglePanel1Collapse()"
+            type="button"
+            class="p-1 hover:bg-slate-300 dark:hover:bg-slate-600 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            [title]="panel1Collapsed() ? 'Expand' : 'Collapse'"
+          >
+            <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              @if (direction() === 'horizontal') {
+                <path
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  stroke-width="2"
+                  [attr.d]="panel1Collapsed() ? 'M13 5l7 7-7 7' : 'M11 19l-7-7 7-7'"
+                />
+              } @else {
+                <path
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  stroke-width="2"
+                  [attr.d]="panel1Collapsed() ? 'M19 13l-7 7-7-7' : 'M5 11l7-7 7 7'"
+                />
+              }
+            </svg>
+          </button>
+        }
+        @if (panel2Config()?.collapsible) {
+          <button
+            (click)="togglePanel2Collapse()"
+            type="button"
+            class="p-1 hover:bg-slate-300 dark:hover:bg-slate-600 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            [title]="panel2Collapsed() ? 'Expand' : 'Collapse'"
+          >
+            <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              @if (direction() === 'horizontal') {
+                <path
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  stroke-width="2"
+                  [attr.d]="panel2Collapsed() ? 'M11 19l-7-7 7-7' : 'M13 5l7 7-7 7'"
+                />
+              } @else {
+                <path
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  stroke-width="2"
+                  [attr.d]="panel2Collapsed() ? 'M5 11l7-7 7 7' : 'M19 13l-7 7-7-7'"
+                />
+              }
+            </svg>
+          </button>
+        }
+      </div>
+    }
+  </div>
+
+  <!-- Panel 2 -->
+  <div
+    [class]="panelClasses(1)"
+    [style.flex-basis]="panel2Collapsed() ? '0%' : panel1Collapsed() ? '100%' : panel2Size() + '%'"
+    [class.hidden]="panel2Collapsed()"
+  >
+    <ng-content select="[panel2]"></ng-content>
+  </div>
+</div>

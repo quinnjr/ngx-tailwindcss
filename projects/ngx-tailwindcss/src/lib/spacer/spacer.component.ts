@@ -1,6 +1,7 @@
-import { Component, Input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { TwClassService } from '../core/tw-class.service';
+import { twClassValue } from '../core/class-value';
 
 export type SpacerSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '3xl' | 'auto';
 
@@ -26,6 +27,32 @@ const VERTICAL_SIZES: Record<string, string> = {
   auto: 'flex-1',
 };
 
+const GAP_CLASSES: Record<string, string> = {
+  xs: 'gap-1',
+  sm: 'gap-2',
+  md: 'gap-4',
+  lg: 'gap-6',
+  xl: 'gap-8',
+  '2xl': 'gap-12',
+  '3xl': 'gap-16',
+  auto: 'gap-4',
+};
+
+const ALIGN_CLASSES: Record<string, string> = {
+  start: 'items-start',
+  center: 'items-center',
+  end: 'items-end',
+};
+
+const JUSTIFY_CLASSES: Record<string, string> = {
+  start: 'justify-start',
+  center: 'justify-center',
+  end: 'justify-end',
+  between: 'justify-between',
+  around: 'justify-around',
+  evenly: 'justify-evenly',
+};
+
 /**
  * Spacer component for adding space between elements.
  * In flex containers, use size="auto" to create flexible space.
@@ -47,36 +74,37 @@ const VERTICAL_SIZES: Record<string, string> = {
   selector: 'tw-spacer',
   standalone: true,
   imports: [CommonModule],
-  template: `<div [class]="spacerClasses()" aria-hidden="true"></div>`,
-  styles: [
-    `
-      :host {
-        display: block;
-      }
-      :host([axis='horizontal']) {
-        display: inline-block;
-      }
-    `,
-  ],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  templateUrl: './spacer.component.html',
+  host: {
+    // Reflect the axis onto the host element so `[axis]` property bindings are visible in the DOM
+    '[attr.axis]': 'axis()',
+    // The host is the styled box itself: a static `class` attribute lands here once
+    '[class]': 'spacerClasses()',
+    'aria-hidden': 'true',
+  },
 })
 export class TwSpacerComponent {
+  private readonly twClass = inject(TwClassService);
+
   /** Direction of the space */
-  @Input() axis: 'horizontal' | 'vertical' = 'vertical';
+  readonly axis = input<'horizontal' | 'vertical'>('vertical');
 
   /** Size of the space (or 'auto' for flexible space in flex containers) */
-  @Input() size: SpacerSize = 'md';
+  readonly size = input<SpacerSize>('md');
 
-  /** Additional CSS classes */
-  @Input() class = '';
+  /**
+   * Additional CSS classes. Signal input so a bound `[class]` survives Angular's
+   * special class-binding handling and re-renders the host classes on change.
+   */
+  readonly class = input('', { transform: twClassValue });
 
-  constructor(private readonly twClass: TwClassService) {}
+  protected spacerClasses = computed(() => {
+    const horizontal = this.axis() === 'horizontal';
+    const sizeClass = horizontal ? HORIZONTAL_SIZES[this.size()] : VERTICAL_SIZES[this.size()];
 
-  protected spacerClasses(): string {
-    const sizeClass =
-      this.axis === 'horizontal' ? HORIZONTAL_SIZES[this.size] : VERTICAL_SIZES[this.size];
-
-    return this.twClass.merge(sizeClass, this.class);
-  }
+    return this.twClass.merge(horizontal ? 'inline-block' : 'block', sizeClass, this.class());
+  });
 }
 
 /**
@@ -95,67 +123,38 @@ export class TwSpacerComponent {
   selector: 'tw-wrap',
   standalone: true,
   imports: [CommonModule],
-  template: `
-    <div [class]="wrapClasses()">
-      <ng-content></ng-content>
-    </div>
-  `,
-  styles: [
-    `
-      :host {
-        display: block;
-      }
-    `,
-  ],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  templateUrl: './wrap.component.html',
+  host: {
+    // The host is the styled box itself: a static `class` attribute lands here once
+    '[class]': 'wrapClasses()',
+  },
 })
 export class TwWrapComponent {
+  private readonly twClass = inject(TwClassService);
+
   /** Spacing between items */
-  @Input() spacing: SpacerSize = 'md';
+  readonly spacing = input<SpacerSize>('md');
 
   /** Alignment of items */
-  @Input() align: 'start' | 'center' | 'end' = 'start';
+  readonly align = input<'start' | 'center' | 'end'>('start');
 
   /** Justification of items */
-  @Input() justify: 'start' | 'center' | 'end' | 'between' | 'around' | 'evenly' = 'start';
+  readonly justify = input<'start' | 'center' | 'end' | 'between' | 'around' | 'evenly'>('start');
 
-  /** Additional CSS classes */
-  @Input() class = '';
+  /**
+   * Additional CSS classes. Signal input so a bound `[class]` survives Angular's
+   * special class-binding handling and re-renders the host classes on change.
+   */
+  readonly class = input('', { transform: twClassValue });
 
-  constructor(private readonly twClass: TwClassService) {}
-
-  protected wrapClasses(): string {
-    const gapClasses: Record<string, string> = {
-      xs: 'gap-1',
-      sm: 'gap-2',
-      md: 'gap-4',
-      lg: 'gap-6',
-      xl: 'gap-8',
-      '2xl': 'gap-12',
-      '3xl': 'gap-16',
-      auto: 'gap-4',
-    };
-
-    const alignClasses: Record<string, string> = {
-      start: 'items-start',
-      center: 'items-center',
-      end: 'items-end',
-    };
-
-    const justifyClasses: Record<string, string> = {
-      start: 'justify-start',
-      center: 'justify-center',
-      end: 'justify-end',
-      between: 'justify-between',
-      around: 'justify-around',
-      evenly: 'justify-evenly',
-    };
-
+  protected wrapClasses = computed(() => {
     return this.twClass.merge(
       'flex flex-wrap',
-      gapClasses[this.spacing],
-      alignClasses[this.align],
-      justifyClasses[this.justify],
-      this.class
+      GAP_CLASSES[this.spacing()],
+      ALIGN_CLASSES[this.align()],
+      JUSTIFY_CLASSES[this.justify()],
+      this.class()
     );
-  }
+  });
 }

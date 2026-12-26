@@ -1,6 +1,17 @@
-import { Component, ChangeDetectionStrategy, input, output, computed } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  ElementRef,
+  HostListener,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { ToolbarItem, ToolbarVariant, ToolbarPosition } from './native.types';
+import { claimNativeEscape, trackNativeEscapeLayer } from './native-escape-layer.util';
+import { ToolbarItem, ToolbarPosition, ToolbarVariant } from './native.types';
 
 /**
  * Toolbar / Action bar component
@@ -15,117 +26,15 @@ import { ToolbarItem, ToolbarVariant, ToolbarPosition } from './native.types';
   selector: 'tw-toolbar',
   standalone: true,
   imports: [CommonModule],
-  template: `
-    <div [class]="containerClasses()" role="toolbar" [attr.aria-label]="'Toolbar'">
-      @for (item of items(); track item.id) {
-        @switch (item.type) {
-          @case ('separator') {
-            <div [class]="separatorClasses()"></div>
-          }
-          @case ('spacer') {
-            <div class="flex-1"></div>
-          }
-          @case ('dropdown') {
-            <div class="relative">
-              <button
-                type="button"
-                [class]="getButtonClasses(item)"
-                [attr.aria-label]="item.tooltip || item.label"
-                [attr.title]="item.tooltip || item.label"
-                [disabled]="item.disabled"
-                (click)="toggleDropdown(item)"
-              >
-                @if (item.icon) {
-                  <span class="text-base">{{ item.icon }}</span>
-                }
-                @if (item.label && showLabels()) {
-                  <span class="text-sm">{{ item.label }}</span>
-                }
-                <svg class="w-3 h-3 ml-1" fill="currentColor" viewBox="0 0 16 16">
-                  <path
-                    d="M7.247 11.14L2.451 5.658C1.885 5.013 2.345 4 3.204 4h9.592a1 1 0 0 1 .753 1.659l-4.796 5.48a1 1 0 0 1-1.506 0z"
-                  />
-                </svg>
-              </button>
-
-              @if (openDropdownId === item.id && item.items?.length) {
-                <div
-                  class="absolute top-full left-0 mt-1 py-1 min-w-32 bg-white dark:bg-gray-800 rounded-md shadow-lg border border-gray-200 dark:border-gray-700 z-50"
-                >
-                  @for (subItem of item.items; track subItem.id) {
-                    @if (subItem.type === 'separator') {
-                      <div class="h-px my-1 bg-gray-200 dark:bg-gray-700"></div>
-                    } @else {
-                      <button
-                        type="button"
-                        class="w-full px-3 py-1.5 flex items-center gap-2 text-sm text-left hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300"
-                        [class.opacity-50]="subItem.disabled"
-                        [disabled]="subItem.disabled"
-                        (click)="onItemClick(subItem)"
-                      >
-                        @if (subItem.icon) {
-                          <span>{{ subItem.icon }}</span>
-                        }
-                        <span>{{ subItem.label }}</span>
-                      </button>
-                    }
-                  }
-                </div>
-              }
-            </div>
-          }
-          @case ('toggle') {
-            <button
-              type="button"
-              [class]="getButtonClasses(item)"
-              [class.bg-blue-100]="item.active"
-              [class.dark:bg-blue-900/50]="item.active"
-              [class.text-blue-600]="item.active"
-              [class.dark:text-blue-400]="item.active"
-              [attr.aria-label]="item.tooltip || item.label"
-              [attr.title]="item.tooltip || item.label"
-              [attr.aria-pressed]="item.active"
-              [disabled]="item.disabled"
-              (click)="onItemClick(item)"
-            >
-              @if (item.icon) {
-                <span class="text-base">{{ item.icon }}</span>
-              }
-              @if (item.label && showLabels()) {
-                <span class="text-sm">{{ item.label }}</span>
-              }
-            </button>
-          }
-          @default {
-            <button
-              type="button"
-              [class]="getButtonClasses(item)"
-              [attr.aria-label]="item.tooltip || item.label"
-              [attr.title]="item.tooltip || item.label"
-              [disabled]="item.disabled"
-              (click)="onItemClick(item)"
-            >
-              @if (item.icon) {
-                <span class="text-base">{{ item.icon }}</span>
-              }
-              @if (item.label && showLabels()) {
-                <span class="text-sm">{{ item.label }}</span>
-              }
-            </button>
-          }
-        }
-      }
-
-      <!-- Overflow menu for responsive -->
-      <ng-content select="[toolbarOverflow]"></ng-content>
-    </div>
-  `,
+  templateUrl: './toolbar.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'tw-toolbar block',
   },
 })
 export class TwToolbarComponent {
+  private readonly elementRef = inject<ElementRef<HTMLElement>>(ElementRef);
+
   // Inputs
   public readonly items = input<ToolbarItem[]>([]);
   public readonly variant = input<ToolbarVariant>('default');
@@ -136,7 +45,36 @@ export class TwToolbarComponent {
   public readonly itemClick = output<ToolbarItem>();
 
   // State
-  protected openDropdownId: string | null = null;
+  protected readonly openDropdownId = signal<string | null>(null);
+
+  constructor() {
+    // Inside a dialog, Escape closes the open dropdown first, not the dialog too
+    trackNativeEscapeLayer(this, () => this.openDropdownId() !== null);
+  }
+
+  /** Close an open dropdown when clicking anywhere outside the toolbar. */
+  @HostListener('document:click', ['$event'])
+  protected onDocumentClick(event: MouseEvent): void {
+    if (
+      this.openDropdownId() !== null &&
+      !this.elementRef.nativeElement.contains(event.target as Node)
+    ) {
+      this.openDropdownId.set(null);
+    }
+  }
+
+  /** Escape closes an open dropdown, returning focus to its trigger if it was inside. */
+  @HostListener('document:keydown.escape', ['$event'])
+  protected onEscape(event: Event): void {
+    if (this.openDropdownId() === null || !claimNativeEscape(this, event)) return;
+    const host = this.elementRef.nativeElement;
+    const dropdown = host.querySelector('[data-toolbar-dropdown]');
+    const hadFocus = dropdown?.contains(host.ownerDocument.activeElement) ?? false;
+    this.openDropdownId.set(null);
+    if (hadFocus) {
+      host.querySelector<HTMLElement>('[aria-expanded="true"]')?.focus();
+    }
+  }
 
   // Computed classes
   protected readonly containerClasses = computed(() => {
@@ -170,6 +108,18 @@ export class TwToolbarComponent {
     return 'w-px h-6 mx-1 bg-gray-300 dark:bg-gray-600';
   });
 
+  /**
+   * Accessible name of a toolbar button. When the label is visible it must be part
+   * of the name (WCAG 2.5.3), so a tooltip that omits it cannot replace it.
+   */
+  protected itemAriaLabel(item: ToolbarItem): string | undefined {
+    const tooltip = item.tooltip;
+    if (item.label && this.showLabels()) {
+      return tooltip?.toLowerCase().includes(item.label.toLowerCase()) ? tooltip : item.label;
+    }
+    return tooltip || item.label;
+  }
+
   protected getButtonClasses(item: ToolbarItem): string {
     const variant = this.variant();
     const base = 'flex items-center gap-1.5 rounded transition-colors';
@@ -180,29 +130,37 @@ export class TwToolbarComponent {
       large: 'p-2',
     };
 
+    // An active toggle gets its blue text from the template bindings; a static
+    // grey text class here would win the cascade and hide the active state
+    const textClasses =
+      item.type === 'toggle' && item.active ? '' : ' text-gray-700 dark:text-gray-300';
     const stateClasses = item.disabled
       ? 'opacity-50 cursor-not-allowed'
-      : 'hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300';
+      : `hover:bg-gray-200 dark:hover:bg-gray-700${textClasses}`;
 
     return `${base} ${sizeClasses[variant]} ${stateClasses}`;
   }
 
   protected toggleDropdown(item: ToolbarItem): void {
-    if (this.openDropdownId === item.id) {
-      this.openDropdownId = null;
-    } else {
-      this.openDropdownId = item.id;
-    }
+    this.openDropdownId.set(this.openDropdownId() === item.id ? null : item.id);
   }
 
   protected onItemClick(item: ToolbarItem): void {
     if (item.disabled) return;
+
+    // Closing the dropdown removes the focused item; hand focus back to its
+    // trigger before the action, so an action that moves focus still wins
+    const host = this.elementRef.nativeElement;
+    const dropdown = host.querySelector('[data-toolbar-dropdown]');
+    const trigger = dropdown?.parentElement?.querySelector<HTMLElement>(':scope > button');
+    const hadFocus = dropdown?.contains(host.ownerDocument.activeElement) ?? false;
+    this.openDropdownId.set(null);
+    if (hadFocus) trigger?.focus();
 
     if (item.action) {
       item.action();
     }
 
     this.itemClick.emit(item);
-    this.openDropdownId = null;
   }
 }

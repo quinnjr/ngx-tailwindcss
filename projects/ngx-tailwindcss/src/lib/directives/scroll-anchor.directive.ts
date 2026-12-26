@@ -6,7 +6,9 @@ import {
   inject,
   Input,
   numberAttribute,
+  PLATFORM_ID,
 } from '@angular/core';
+import { isPlatformBrowser } from '@angular/common';
 
 /**
  * Directive to smooth scroll to a target element
@@ -23,6 +25,8 @@ import {
   standalone: true,
 })
 export class TwScrollToDirective {
+  private readonly platformId = inject(PLATFORM_ID);
+
   /** Target selector or element ID */
   @Input({ required: true })
   twScrollTo = '';
@@ -45,9 +49,8 @@ export class TwScrollToDirective {
 
   @HostListener('click', ['$event'])
   onClick(event: Event): void {
+    if (!isPlatformBrowser(this.platformId)) return;
     if (this.scrollDisabled || !this.twScrollTo) return;
-
-    event.preventDefault();
 
     const selector = this.twScrollTo.startsWith('#')
       ? this.twScrollTo
@@ -55,22 +58,40 @@ export class TwScrollToDirective {
         ? this.twScrollTo
         : `#${this.twScrollTo}`;
 
-    const target = document.querySelector(selector);
+    const target = this.findTarget(selector);
 
     if (target) {
-      const elementPosition = target.getBoundingClientRect().top;
-      const offsetPosition = elementPosition + window.scrollY - this.scrollOffset;
+      event.preventDefault();
 
-      window.scrollTo({
-        top: offsetPosition,
-        behavior: this.scrollBehavior,
-      });
+      if (this.scrollOffset === 0) {
+        target.scrollIntoView({ behavior: this.scrollBehavior, block: this.scrollBlock });
+      } else {
+        const elementPosition = target.getBoundingClientRect().top;
+        const offsetPosition = elementPosition + window.scrollY - this.scrollOffset;
+
+        window.scrollTo({
+          top: offsetPosition,
+          behavior: this.scrollBehavior,
+        });
+      }
+    }
+  }
+
+  private findTarget(selector: string): Element | null {
+    try {
+      return document.querySelector(selector);
+    } catch {
+      // Valid HTML ids such as "1-intro" are invalid CSS selectors ("#1-intro");
+      // fall back to an id lookup instead of throwing from the click handler
+      // eslint-disable-next-line unicorn/prefer-query-selector -- the id is not a valid selector
+      return selector.startsWith('#') ? document.getElementById(selector.slice(1)) : null;
     }
   }
 }
 
 /**
- * Directive to mark scroll target sections for scroll spy
+ * Directive that exposes the section's viewport position (via `getPosition()`)
+ * for a caller-implemented scroll spy
  *
  * @example
  * ```html

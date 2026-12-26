@@ -3,10 +3,10 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
-  TwDividerComponent,
+  DividerLabelPosition,
   DividerOrientation,
   DividerVariant,
-  DividerLabelPosition,
+  TwDividerComponent,
 } from './divider.component';
 
 @Component({
@@ -147,6 +147,21 @@ describe('TwDividerComponent', () => {
       expect(container).toBeTruthy();
     });
 
+    it('should expose separator semantics on the labeled container', () => {
+      const separator = dividerEl.querySelector('[role="separator"]');
+      expect(separator).toBeTruthy();
+      expect(separator?.getAttribute('aria-orientation')).toBe('horizontal');
+    });
+
+    it('should name the separator with the label (separator children are presentational)', () => {
+      const separator = dividerEl.querySelector('[role="separator"]');
+      expect(separator?.getAttribute('aria-label')).toBe('OR');
+    });
+
+    it('should keep the label readable in dark mode', () => {
+      expect(dividerEl.querySelector('span')?.className).toContain('dark:text-slate-400');
+    });
+
     describe('label position', () => {
       it('should have equal lines when center position', () => {
         const lines = dividerEl.querySelectorAll('[class*="flex-1"]');
@@ -164,7 +179,7 @@ describe('TwDividerComponent', () => {
         component.labelPosition.set('right');
         fixture.detectChanges();
         const lines = dividerEl.querySelectorAll('[class*="border-t"]');
-        const lastLine = lines[lines.length - 1];
+        const lastLine = [...lines].at(-1);
         expect(lastLine?.className).toContain('w-8');
       });
     });
@@ -174,6 +189,12 @@ describe('TwDividerComponent', () => {
     beforeEach(() => {
       component.orientation.set('vertical');
       fixture.detectChanges();
+    });
+
+    it('should expose separator semantics on the vertical divider', () => {
+      const separator = dividerEl.querySelector('[role="separator"]');
+      expect(separator).toBeTruthy();
+      expect(separator?.getAttribute('aria-orientation')).toBe('vertical');
     });
 
     it('should apply sm spacing for vertical', () => {

@@ -1,17 +1,18 @@
 import {
-  Component,
   ChangeDetectionStrategy,
-  input,
-  output,
-  signal,
+  Component,
   computed,
   ElementRef,
-  inject,
   HostListener,
+  inject,
+  input,
+  linkedSignal,
+  output,
+  signal,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { SearchSuggestion, SearchFilter } from './native.types';
+import { SearchFilter, SearchSuggestion } from './native.types';
 
 /**
  * Search bar component with suggestions and filters
@@ -25,179 +26,7 @@ import { SearchSuggestion, SearchFilter } from './native.types';
   selector: 'tw-search-bar',
   standalone: true,
   imports: [CommonModule, FormsModule],
-  template: `
-    <div class="relative" [class.w-full]="fullWidth()">
-      <!-- Search input -->
-      <div
-        class="flex items-center gap-2 px-3 py-2 bg-white dark:bg-gray-800 border rounded-lg transition-all"
-        [class.border-blue-500]="isFocused()"
-        [class.ring-2]="isFocused()"
-        [class.ring-blue-500/20]="isFocused()"
-        [class.border-gray-300]="!isFocused()"
-        [class.dark:border-gray-600]="!isFocused()"
-      >
-        <!-- Search icon -->
-        <svg
-          class="w-4 h-4 text-gray-400 flex-shrink-0"
-          fill="none"
-          stroke="currentColor"
-          viewBox="0 0 24 24"
-        >
-          <path
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            stroke-width="2"
-            d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
-          />
-        </svg>
-
-        <!-- Active filters -->
-        @for (filter of activeFilters(); track filter.id) {
-          <span
-            class="flex items-center gap-1 px-2 py-0.5 text-xs bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300 rounded"
-          >
-            @if (filter.icon) {
-              <span>{{ filter.icon }}</span>
-            }
-            {{ filter.label }}
-            <button
-              type="button"
-              class="hover:text-blue-900 dark:hover:text-blue-100"
-              (click)="removeFilter(filter)"
-            >
-              <svg class="w-3 h-3" fill="currentColor" viewBox="0 0 16 16">
-                <path
-                  d="M4.646 4.646a.5.5 0 0 1 .708 0L8 7.293l2.646-2.647a.5.5 0 0 1 .708.708L8.707 8l2.647 2.646a.5.5 0 0 1-.708.708L8 8.707l-2.646 2.647a.5.5 0 0 1-.708-.708L7.293 8 4.646 5.354a.5.5 0 0 1 0-.708z"
-                />
-              </svg>
-            </button>
-          </span>
-        }
-
-        <!-- Input -->
-        <input
-          type="text"
-          class="flex-1 bg-transparent border-none outline-none text-sm text-gray-900 dark:text-gray-100 placeholder-gray-400 min-w-0"
-          [placeholder]="placeholder()"
-          [(ngModel)]="query"
-          (ngModelChange)="onQueryChange($event)"
-          (focus)="onFocus()"
-          (blur)="onBlur()"
-          (keydown.enter)="submitSearch()"
-          (keydown.escape)="clearSearch()"
-          #searchInput
-        />
-
-        <!-- Loading indicator -->
-        @if (loading()) {
-          <svg class="w-4 h-4 text-gray-400 animate-spin" fill="none" viewBox="0 0 24 24">
-            <circle
-              class="opacity-25"
-              cx="12"
-              cy="12"
-              r="10"
-              stroke="currentColor"
-              stroke-width="4"
-            ></circle>
-            <path
-              class="opacity-75"
-              fill="currentColor"
-              d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-            ></path>
-          </svg>
-        }
-
-        <!-- Clear button -->
-        @if (query() && !loading()) {
-          <button
-            type="button"
-            class="p-0.5 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
-            (click)="clearSearch()"
-          >
-            <svg class="w-4 h-4 text-gray-400" fill="currentColor" viewBox="0 0 16 16">
-              <path
-                d="M4.646 4.646a.5.5 0 0 1 .708 0L8 7.293l2.646-2.647a.5.5 0 0 1 .708.708L8.707 8l2.647 2.646a.5.5 0 0 1-.708.708L8 8.707l-2.646 2.647a.5.5 0 0 1-.708-.708L7.293 8 4.646 5.354a.5.5 0 0 1 0-.708z"
-              />
-            </svg>
-          </button>
-        }
-
-        <!-- Shortcut hint -->
-        @if (showShortcut() && !isFocused() && !query()) {
-          <kbd
-            class="hidden sm:inline-flex px-1.5 py-0.5 text-xs font-mono bg-gray-100 dark:bg-gray-700 rounded text-gray-400"
-          >
-            {{ shortcutHint() }}
-          </kbd>
-        }
-      </div>
-
-      <!-- Suggestions dropdown -->
-      @if (showSuggestions() && (suggestions().length > 0 || recentSearches().length > 0)) {
-        <div
-          class="absolute top-full left-0 right-0 mt-1 py-1 bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 z-50 max-h-80 overflow-y-auto"
-        >
-          <!-- Recent searches -->
-          @if (recentSearches().length > 0 && !query()) {
-            <div class="px-3 py-1.5 text-xs font-medium text-gray-500 dark:text-gray-400">
-              Recent
-            </div>
-            @for (recent of recentSearches(); track recent) {
-              <button
-                type="button"
-                class="w-full px-3 py-2 flex items-center gap-2 text-left text-sm hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300"
-                (click)="selectRecent(recent)"
-              >
-                <svg
-                  class="w-4 h-4 text-gray-400"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                >
-                  <path
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    stroke-width="2"
-                    d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"
-                  />
-                </svg>
-                <span>{{ recent }}</span>
-              </button>
-            }
-            <div class="h-px my-1 bg-gray-200 dark:bg-gray-700"></div>
-          }
-
-          <!-- Suggestions -->
-          @for (suggestion of suggestions(); track suggestion.id) {
-            <button
-              type="button"
-              class="w-full px-3 py-2 flex items-center gap-3 text-left text-sm hover:bg-gray-100 dark:hover:bg-gray-700"
-              (click)="selectSuggestion(suggestion)"
-            >
-              @if (suggestion.icon) {
-                <span class="text-gray-400">{{ suggestion.icon }}</span>
-              }
-              <div class="flex-1 min-w-0">
-                <div class="text-gray-900 dark:text-gray-100 truncate">{{ suggestion.label }}</div>
-                @if (suggestion.description) {
-                  <div class="text-xs text-gray-500 dark:text-gray-400 truncate">
-                    {{ suggestion.description }}
-                  </div>
-                }
-              </div>
-              @if (suggestion.type) {
-                <span
-                  class="text-xs text-gray-400 px-1.5 py-0.5 bg-gray-100 dark:bg-gray-700 rounded"
-                >
-                  {{ suggestion.type }}
-                </span>
-              }
-            </button>
-          }
-        </div>
-      }
-    </div>
-  `,
+  templateUrl: './search-bar.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'tw-search-bar inline-block',
@@ -225,7 +54,8 @@ export class TwSearchBarComponent {
   protected readonly query = signal('');
   protected readonly isFocused = signal(false);
   protected readonly showSuggestions = signal(false);
-  protected readonly activeFilters = signal<SearchFilter[]>([]);
+  // Seeded from the `filters` input; user removals/additions apply on top
+  protected readonly activeFilters = linkedSignal<SearchFilter[]>(() => [...this.filters()]);
   protected readonly recentSearches = signal<string[]>([]);
 
   @HostListener('document:click', ['$event'])
@@ -235,6 +65,38 @@ export class TwSearchBarComponent {
     }
   }
 
+  /**
+   * Escape from inside the suggestions closes them and returns focus to the
+   * input (Escape in the input itself is handled there and clears the query).
+   */
+  @HostListener('keydown.escape', ['$event'])
+  protected onHostEscape(event: Event): void {
+    const inputEl = this.elementRef.nativeElement.querySelector('input');
+    if (event.target === inputEl || !this.suggestionsVisible()) return;
+    // Claim the key so an enclosing dialog stays open
+    event.preventDefault();
+    // Focusing the input reopens the suggestions, so hide them afterwards
+    inputEl?.focus();
+    this.showSuggestions.set(false);
+  }
+
+  /**
+   * Escape in the input clears the query and closes the suggestions. When there
+   * is nothing to clear or close it is left to an enclosing dialog; otherwise it
+   * is claimed so the dialog stays open.
+   */
+  protected onInputEscape(event: Event): void {
+    if (!this.query() && !this.suggestionsVisible()) return;
+    event.preventDefault();
+    this.clearSearch();
+  }
+
+  /** Whether the suggestions dropdown is rendered. */
+  protected readonly suggestionsVisible = computed(
+    () =>
+      this.showSuggestions() && (this.suggestions().length > 0 || this.recentSearches().length > 0)
+  );
+
   protected onFocus(): void {
     this.isFocused.set(true);
     this.showSuggestions.set(true);
@@ -242,9 +104,18 @@ export class TwSearchBarComponent {
 
   protected onBlur(): void {
     this.isFocused.set(false);
-    // Delay hiding suggestions to allow click events
+  }
+
+  /**
+   * Hide the suggestions once focus has left the whole search bar. Tabbing from
+   * the input into a suggestion keeps them open, so they stay keyboard-operable;
+   * the delay lets a click on a suggestion land first.
+   */
+  @HostListener('focusout')
+  protected onFocusOut(): void {
     setTimeout(() => {
-      if (!this.isFocused()) {
+      const host = this.elementRef.nativeElement as HTMLElement;
+      if (!this.isFocused() && !host.contains(host.ownerDocument.activeElement)) {
         this.showSuggestions.set(false);
       }
     }, 200);
@@ -270,13 +141,30 @@ export class TwSearchBarComponent {
     }
   }
 
+  /**
+   * Clearing, choosing a suggestion or removing a filter removes the focused
+   * control; when focus was on it, move focus back to the input first (without
+   * reopening the suggestions) so keyboard users keep their place.
+   */
+  private keepFocusInSearchBar(): void {
+    const host = this.elementRef.nativeElement as HTMLElement;
+    const inputEl = host.querySelector('input');
+    const active = host.ownerDocument.activeElement;
+    if (!inputEl || active === inputEl || !host.contains(active)) return;
+    const open = this.showSuggestions();
+    inputEl.focus();
+    this.showSuggestions.set(open);
+  }
+
   protected clearSearch(): void {
+    this.keepFocusInSearchBar();
     this.query.set('');
     this.queryChange.emit('');
     this.showSuggestions.set(false);
   }
 
   protected selectSuggestion(suggestion: SearchSuggestion): void {
+    this.keepFocusInSearchBar();
     this.query.set(suggestion.label);
     this.suggestionSelect.emit(suggestion);
     this.showSuggestions.set(false);
@@ -284,11 +172,13 @@ export class TwSearchBarComponent {
   }
 
   protected selectRecent(recent: string): void {
+    this.keepFocusInSearchBar();
     this.query.set(recent);
     this.submitSearch();
   }
 
   protected removeFilter(filter: SearchFilter): void {
+    this.keepFocusInSearchBar();
     this.activeFilters.update(filters => filters.filter(f => f.id !== filter.id));
     this.filterChange.emit(this.activeFilters());
   }
@@ -300,8 +190,8 @@ export class TwSearchBarComponent {
   }
 
   public focus(): void {
-    const input = this.elementRef.nativeElement.querySelector('input');
-    input?.focus();
+    const inputEl = this.elementRef.nativeElement.querySelector('input');
+    inputEl?.focus();
   }
 
   public clear(): void {

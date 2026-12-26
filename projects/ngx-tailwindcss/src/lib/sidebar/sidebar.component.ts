@@ -4,16 +4,27 @@ import {
   Component,
   computed,
   ContentChild,
-  EventEmitter,
+  effect,
+  ElementRef,
   HostListener,
   inject,
   Input,
-  Output,
-  signal,
+  input,
+  model,
+  OnDestroy,
+  output,
+  PLATFORM_ID,
   TemplateRef,
 } from '@angular/core';
-import { CommonModule } from '@angular/common';
+import { CommonModule, isPlatformBrowser } from '@angular/common';
 import { TwClassService } from '../core/tw-class.service';
+import { TwFocusTrapDirective } from '../directives/focus-trap.directive';
+import {
+  pushEscapeLayer,
+  removeEscapeLayer,
+  shouldHandleEscape,
+} from '../overlay/escape-layer-stack';
+import { lockBodyScroll, unlockBodyScroll } from '../overlay/scroll-lock';
 
 export type SidebarPosition = 'left' | 'right' | 'top' | 'bottom';
 export type SidebarSize = 'sm' | 'md' | 'lg' | 'xl' | 'full';
@@ -38,65 +49,77 @@ const SIDEBAR_SIZES: Record<SidebarPosition, Record<SidebarSize, string>> = {
 @Component({
   selector: 'tw-sidebar',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule, TwFocusTrapDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './sidebar.component.html',
   host: {
     '[class]': '"contents"',
   },
 })
-export class TwSidebarComponent {
+export class TwSidebarComponent implements OnDestroy {
   private readonly twClass = inject(TwClassService);
+  private readonly platformId = inject(PLATFORM_ID);
+  private readonly elementRef = inject<ElementRef<HTMLElement>>(ElementRef);
 
-  /** Whether the sidebar is visible */
+  /** Element focused before the sidebar opened, restored when it closes */
+  private previouslyFocused: HTMLElement | null = null;
+
+  /** Whether the sidebar is visible. Supports two-way binding via `[(visible)]`. */
+  readonly visible = model(false);
+
+  /**
+   * Whether the sidebar is visible
+   *
+   * @deprecated Use `[(visible)]` instead.
+   */
   @Input({ transform: booleanAttribute })
   set visibleInput(value: boolean) {
     this.visible.set(value);
   }
 
   /** Header text */
-  @Input() header = '';
+  readonly header = input('');
 
   /** Position of the sidebar */
-  @Input() position: SidebarPosition = 'left';
+  readonly position = input<SidebarPosition>('left');
 
   /** Size of the sidebar */
-  @Input() size: SidebarSize = 'md';
+  readonly size = input<SidebarSize>('md');
 
   /** Whether to show backdrop */
-  @Input({ transform: booleanAttribute }) showBackdrop = true;
+  readonly showBackdrop = input(true, { transform: booleanAttribute });
 
   /** Whether clicking backdrop closes sidebar */
-  @Input({ transform: booleanAttribute }) dismissible = true;
+  readonly dismissible = input(true, { transform: booleanAttribute });
 
   /** Whether pressing Escape closes sidebar */
-  @Input({ transform: booleanAttribute }) closeOnEscape = true;
+  readonly closeOnEscape = input(true, { transform: booleanAttribute });
 
   /** Whether to show close button */
-  @Input({ transform: booleanAttribute }) showCloseButton = true;
+  readonly showCloseButton = input(true, { transform: booleanAttribute });
 
   /** Whether the sidebar is modal (blocks interaction with page) */
-  @Input({ transform: booleanAttribute }) modal = true;
+  readonly modal = input(true, { transform: booleanAttribute });
 
   /** Additional classes */
-  @Input() classOverride = '';
+  readonly classOverride = input('');
 
-  /** Visibility change event */
-  @Output() visibleChange = new EventEmitter<boolean>();
+  /**
+   * Accessible name of the dialog when no `header` is shown. The panel lives inside
+   * the component, so attributes on the `tw-sidebar` host cannot name it.
+   */
+  readonly ariaLabel = input('');
+
+  /** Id of an element (e.g. a heading in the projected content) that names the dialog */
+  readonly ariaLabelledBy = input('');
 
   /** Show event */
-  @Output() onShow = new EventEmitter<void>();
+  readonly onShow = output();
 
   /** Hide event */
-  @Output() onHide = new EventEmitter<void>();
+  readonly onHide = output();
 
-  @ContentChild('twSidebarFooter') footerTemplate!: TemplateRef<any>;
-
-  protected visible = signal(false);
-
-  protected get hasFooter(): boolean {
-    return !!this.footerTemplate;
-  }
+  @ContentChild('twSidebarFooter', { read: TemplateRef }) footerTemplate?: TemplateRef<unknown>;
 
   protected backdropClasses = computed(() => {
     return this.twClass.merge(
@@ -115,7 +138,7 @@ export class TwSidebarComponent {
       sizeClasses,
       positionClasses,
       transformClasses,
-      this.classOverride
+      this.classOverride()
     );
   });
 
@@ -131,12 +154,31 @@ export class TwSidebarComponent {
     return 'px-6 py-4 border-t border-slate-200 dark:border-slate-700';
   });
 
+  constructor() {
+    // Routes every visibility change (model writes, show()/hide(), [(visible)]
+    // bindings) through the show/hide side effects.
+    let first = true;
+    effect(() => {
+      const visible = this.visible();
+      if (first) {
+        first = false;
+        if (!visible) return;
+      }
+
+      if (visible) {
+        this.applyShowEffects();
+      } else {
+        this.applyHideEffects();
+      }
+    });
+  }
+
   private getSizeClasses(): string {
-    return SIDEBAR_SIZES[this.position][this.size];
+    return SIDEBAR_SIZES[this.position()][this.size()];
   }
 
   private getPositionClasses(): string {
-    switch (this.position) {
+    switch (this.position()) {
       case 'left': {
         return 'top-0 left-0 h-full';
       }
@@ -155,7 +197,7 @@ export class TwSidebarComponent {
   private getTransformClasses(): string {
     if (this.visible()) return 'translate-x-0 translate-y-0';
 
-    switch (this.position) {
+    switch (this.position()) {
       case 'left': {
         return '-translate-x-full';
       }
@@ -171,39 +213,83 @@ export class TwSidebarComponent {
     }
   }
 
-  @HostListener('document:keydown.escape')
-  onEscapePress(): void {
-    if (this.closeOnEscape && this.visible()) {
+  @HostListener('document:keydown.escape', ['$event'])
+  onEscapePress(event?: Event): void {
+    if (!this.closeOnEscape() || !this.visible()) return;
+    // Only the topmost open layer closes, and not when content inside already handled it
+    if (event && !shouldHandleEscape(this, event)) return;
+    event?.preventDefault();
+    this.hide();
+  }
+
+  onBackdropClick(): void {
+    if (this.dismissible()) {
       this.hide();
     }
   }
 
-  onBackdropClick(): void {
-    if (this.dismissible) {
-      this.hide();
+  private applyShowEffects(): void {
+    this.onShow.emit();
+    pushEscapeLayer(this);
+
+    if (isPlatformBrowser(this.platformId)) {
+      const active = document.activeElement;
+      this.previouslyFocused =
+        active instanceof HTMLElement && !this.elementRef.nativeElement.contains(active)
+          ? active
+          : null;
+    }
+
+    if (this.modal() && isPlatformBrowser(this.platformId)) {
+      // Shared with other modal layers: the page unlocks once the last of them closes
+      lockBodyScroll(document, this);
+    }
+  }
+
+  private applyHideEffects(): void {
+    this.onHide.emit();
+    removeEscapeLayer(this);
+    this.releaseScrollLock();
+    this.restoreFocus();
+  }
+
+  ngOnDestroy(): void {
+    // Destroyed while open (e.g. route change): don't leave the page scroll-locked
+    removeEscapeLayer(this);
+    this.releaseScrollLock();
+  }
+
+  /**
+   * Returns focus to the element that opened the sidebar, but only when focus is
+   * still inside the (now inert) panel or was lost to the body.
+   */
+  private restoreFocus(): void {
+    const target = this.previouslyFocused;
+    this.previouslyFocused = null;
+    if (!target || !isPlatformBrowser(this.platformId)) return;
+
+    const active = document.activeElement;
+    const focusLost = !active || active === document.body;
+    if (focusLost || this.elementRef.nativeElement.contains(active)) {
+      target.focus();
+    }
+  }
+
+  /** Releases this sidebar's share of the body scroll lock, if it holds one. */
+  private releaseScrollLock(): void {
+    if (isPlatformBrowser(this.platformId)) {
+      unlockBodyScroll(document, this);
     }
   }
 
   /** Show the sidebar */
   show(): void {
     this.visible.set(true);
-    this.visibleChange.emit(true);
-    this.onShow.emit();
-
-    if (this.modal) {
-      document.body.style.overflow = 'hidden';
-    }
   }
 
   /** Hide the sidebar */
   hide(): void {
     this.visible.set(false);
-    this.visibleChange.emit(false);
-    this.onHide.emit();
-
-    if (this.modal) {
-      document.body.style.overflow = '';
-    }
   }
 
   /** Toggle the sidebar visibility */

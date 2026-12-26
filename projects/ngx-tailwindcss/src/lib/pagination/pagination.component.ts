@@ -1,13 +1,52 @@
-import { Component, computed, EventEmitter, Input, Output, signal } from '@angular/core';
+import {
+  afterRenderEffect,
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  EventEmitter,
+  Input,
+  Output,
+  signal,
+} from '@angular/core';
 import { CommonModule } from '@angular/common';
 
 export type PaginationSize = 'sm' | 'md' | 'lg';
 export type PaginationVariant = 'default' | 'outlined' | 'simple';
 
+const NAV_SIZE_CLASSES: Record<PaginationSize, string> = {
+  sm: 'p-1',
+  md: 'p-2',
+  lg: 'p-2.5',
+};
+
+const PAGE_SIZE_CLASSES: Record<PaginationSize, string> = {
+  sm: 'w-7 h-7 text-xs',
+  md: 'w-9 h-9 text-sm',
+  lg: 'w-11 h-11 text-base',
+};
+
+/**
+ * If `from` (the button that changed page) has become disabled while focused, or focus
+ * already fell to the body, move focus to the current page button in the same group,
+ * else to the first enabled button there.
+ */
+function refocusFromDisabledButton(from: HTMLButtonElement): void {
+  const group = from.parentElement;
+  if (!from.disabled || !from.isConnected || !group) return;
+  const doc = from.ownerDocument;
+  const active = doc.activeElement;
+  if (active && active !== from && active !== doc.body) return;
+  (
+    group.querySelector<HTMLElement>('button[aria-current="page"]') ??
+    group.querySelector<HTMLElement>('button:not([disabled])')
+  )?.focus();
+}
+
 @Component({
   selector: 'tw-pagination',
   standalone: true,
   imports: [CommonModule],
+  changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './pagination.component.html',
 })
 export class TwPaginationComponent {
@@ -38,8 +77,24 @@ export class TwPaginationComponent {
 
   @Output() pageChange = new EventEmitter<number>();
 
+  /** Focused button whose activation requested the pending page change */
+  private refocusFrom: HTMLButtonElement | null = null;
+
+  constructor() {
+    // Reaching the first/last page disables the Previous/Next (First/Last) button that
+    // got there, and a disabled button drops focus to the body: hand it to the current
+    // page (or the nearest enabled button) instead
+    afterRenderEffect(() => {
+      this._currentPage();
+      const from = this.refocusFrom;
+      this.refocusFrom = null;
+      if (from) refocusFromDisabledButton(from);
+    });
+  }
+
   protected _currentPage = signal(1);
-  protected _totalPages = signal(1);
+  /** 0 = not bound, in which case the count is derived from totalItems/itemsPerPage */
+  protected _totalPages = signal(0);
   protected _totalItems = signal(0);
   protected _itemsPerPage = signal(10);
   protected _siblingCount = signal(1);
@@ -56,7 +111,7 @@ export class TwPaginationComponent {
     const itemsPerPage = this._itemsPerPage();
 
     if (totalPages > 0) return totalPages;
-    if (totalItems > 0) return Math.ceil(totalItems / itemsPerPage);
+    if (totalItems > 0 && itemsPerPage > 0) return Math.ceil(totalItems / itemsPerPage);
     return 1;
   });
 
@@ -81,22 +136,31 @@ export class TwPaginationComponent {
     const showLeftEllipsis = leftSiblingIndex > 2;
     const showRightEllipsis = rightSiblingIndex < total - 1;
 
+    // Use unique ellipsis identifiers to avoid duplicate keys in @for tracking
+    const LEFT_ELLIPSIS = '...left';
+    const RIGHT_ELLIPSIS = '...right';
+
     if (!showLeftEllipsis && showRightEllipsis) {
       const leftRange = range(1, 3 + siblings * 2);
-      return [...leftRange.map(String), '...', String(total)];
+      return [...leftRange.map(String), RIGHT_ELLIPSIS, String(total)];
     }
 
     if (showLeftEllipsis && !showRightEllipsis) {
       const rightRange = range(total - (3 + siblings * 2) + 1, total);
-      return ['1', '...', ...rightRange.map(String)];
+      return ['1', LEFT_ELLIPSIS, ...rightRange.map(String)];
     }
 
     const middleRange = range(leftSiblingIndex, rightSiblingIndex);
-    return ['1', '...', ...middleRange.map(String), '...', String(total)];
+    return ['1', LEFT_ELLIPSIS, ...middleRange.map(String), RIGHT_ELLIPSIS, String(total)];
   });
 
-  protected goToPage(page: number): void {
+  protected goToPage(page: number, event?: Event): void {
     if (page >= 1 && page <= this.totalPagesValue() && page !== this._currentPage()) {
+      const button = event?.currentTarget;
+      this.refocusFrom =
+        button instanceof HTMLButtonElement && button === button.ownerDocument.activeElement
+          ? button
+          : null;
       this.pageChange.emit(page);
     }
   }
@@ -105,15 +169,9 @@ export class TwPaginationComponent {
     const size = this._size();
     const variant = this._variant();
 
-    const sizeClasses: Record<PaginationSize, string> = {
-      sm: 'p-1',
-      md: 'p-2',
-      lg: 'p-2.5',
-    };
-
     const baseClasses = [
       'flex items-center justify-center rounded-lg transition-colors',
-      sizeClasses[size],
+      NAV_SIZE_CLASSES[size],
     ];
 
     if (disabled) {
@@ -135,15 +193,9 @@ export class TwPaginationComponent {
     const size = this._size();
     const variant = this._variant();
 
-    const sizeClasses: Record<PaginationSize, string> = {
-      sm: 'w-7 h-7 text-xs',
-      md: 'w-9 h-9 text-sm',
-      lg: 'w-11 h-11 text-base',
-    };
-
     const baseClasses = [
       'flex items-center justify-center rounded-lg font-medium transition-colors',
-      sizeClasses[size],
+      PAGE_SIZE_CLASSES[size],
     ];
 
     if (isActive) {
@@ -164,13 +216,7 @@ export class TwPaginationComponent {
   protected ellipsisClasses(): string {
     const size = this._size();
 
-    const sizeClasses: Record<PaginationSize, string> = {
-      sm: 'w-7 h-7 text-xs',
-      md: 'w-9 h-9 text-sm',
-      lg: 'w-11 h-11 text-base',
-    };
-
-    return `flex items-center justify-center text-slate-400 dark:text-slate-500 ${sizeClasses[size]}`;
+    return `flex items-center justify-center text-slate-400 dark:text-slate-500 ${PAGE_SIZE_CLASSES[size]}`;
   }
 
   protected simpleButtonClasses(disabled: boolean): string {

@@ -3,12 +3,14 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  effect,
   forwardRef,
   inject,
   input,
   numberAttribute,
   output,
   signal,
+  untracked,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ControlValueAccessor, NG_VALUE_ACCESSOR } from '@angular/forms';
@@ -21,7 +23,7 @@ const SLIDER_VARIANTS: Record<SliderVariant, { fill: string; thumb: string }> = 
   primary: { fill: 'bg-blue-600', thumb: 'border-blue-600' },
   secondary: { fill: 'bg-slate-600', thumb: 'border-slate-600' },
   success: { fill: 'bg-emerald-600', thumb: 'border-emerald-600' },
-  warning: { fill: 'bg-amber-500', thumb: 'border-amber-500' },
+  warning: { fill: 'bg-amber-600', thumb: 'border-amber-600' },
   danger: { fill: 'bg-rose-600', thumb: 'border-rose-600' },
 };
 
@@ -96,6 +98,9 @@ export class TwSliderComponent implements ControlValueAccessor {
   /** Format function for display value */
   readonly valueFormat = input<(value: number) => string>(v => v.toString());
 
+  /** ID applied to the range input and referenced by the label */
+  readonly inputId = input(`tw-slider-${Math.random().toString(36).slice(2)}`);
+
   /** Additional classes */
   readonly classOverride = input('');
 
@@ -111,19 +116,43 @@ export class TwSliderComponent implements ControlValueAccessor {
   /** Blur event */
   readonly onBlur = output<FocusEvent>();
 
-  protected value = signal(0);
+  /** Value written by the forms API or the user (null = not set yet: shown at min, like the native input) */
+  private readonly rawValue = signal<number | null>(null);
+  protected value = computed(() => this.rawValue() ?? this.min());
   protected isDragging = signal(false);
-  private _disabled = signal(false);
+  private readonly _disabled = signal(false);
 
   private onChangeFn: (value: number) => void = () => {};
   private onTouchedFn: () => void = () => {};
 
   protected isDisabled = computed(() => this.disabled() || this._disabled());
 
+  /** A value from `input` events that has not yet been committed by a `change` event */
+  private pendingValue: number | null = null;
+
+  constructor() {
+    // Disabling the native input mid-drag swallows the release (no mouseup/change), so end
+    // the drag here and commit the value the user dragged to instead of leaving the form
+    // model behind the view and the drag state (and value bubble) stuck on.
+    effect(() => {
+      if (!this.isDisabled()) return;
+      untracked(() => {
+        this.isDragging.set(false);
+        const pending = this.pendingValue;
+        if (pending === null) return;
+        this.pendingValue = null;
+        this.onChangeFn(pending);
+        this.onChange.emit(pending);
+      });
+    });
+  }
+
   protected fillPercentage = computed(() => {
     const range = this.max() - this.min();
-    if (range === 0) return 0;
-    return ((this.value() - this.min()) / range) * 100;
+    if (range <= 0) return 0;
+    const percentage = ((this.value() - this.min()) / range) * 100;
+    // Keep the fill/thumb on the track when the value is outside [min, max]
+    return Math.min(100, Math.max(0, percentage));
   });
 
   protected displayValue = computed(() => {
@@ -131,11 +160,15 @@ export class TwSliderComponent implements ControlValueAccessor {
   });
 
   protected ticks = computed(() => {
-    if (this.tickCount() <= 0) return [];
+    const count = this.tickCount();
+    if (count <= 0) return [];
+    if (count === 1) return [this.min()];
     const ticks: number[] = [];
-    const step = (this.max() - this.min()) / (this.tickCount() - 1);
-    for (let i = 0; i < this.tickCount(); i++) {
-      ticks.push(Math.round(this.min() + step * i));
+    const step = (this.max() - this.min()) / (count - 1);
+    // Round to the precision of the slider step so fractional ranges keep their ticks
+    const decimals = (this.step().toString().split('.')[1] ?? '').length;
+    for (let i = 0; i < count; i++) {
+      ticks.push(Number((this.min() + step * i).toFixed(decimals)));
     }
     return ticks;
   });
@@ -186,21 +219,27 @@ export class TwSliderComponent implements ControlValueAccessor {
       variant.thumb,
       sizeClasses,
       this.isDragging() ? 'scale-110' : '',
+      // The native input is invisible, so show its keyboard focus on the thumb
+      'group-has-[input:focus-visible]:ring-2 group-has-[input:focus-visible]:ring-blue-500 group-has-[input:focus-visible]:ring-offset-2',
       this.isDisabled() ? 'opacity-50' : ''
     );
   });
 
   onSliderInput(event: Event): void {
-    const input = event.target as HTMLInputElement;
-    const newValue = Number.parseFloat(input.value);
-    this.value.set(newValue);
+    const inputEl = event.target as HTMLInputElement;
+    const newValue = Number.parseFloat(inputEl.value);
+    this.rawValue.set(newValue);
+    this.pendingValue = newValue;
     this.onInput.emit(newValue);
   }
 
   onSliderChange(event: Event): void {
-    const input = event.target as HTMLInputElement;
-    const newValue = Number.parseFloat(input.value);
-    this.value.set(newValue);
+    const inputEl = event.target as HTMLInputElement;
+    const newValue = Number.parseFloat(inputEl.value);
+    this.rawValue.set(newValue);
+    this.pendingValue = null;
+    // `change` fires on release even when the pointer is released off the input
+    this.isDragging.set(false);
     this.onChangeFn(newValue);
     this.onChange.emit(newValue);
   }
@@ -219,8 +258,9 @@ export class TwSliderComponent implements ControlValueAccessor {
   }
 
   // ControlValueAccessor implementation
-  writeValue(value: number): void {
-    this.value.set(value ?? this.min());
+  writeValue(value: number | null | undefined): void {
+    this.pendingValue = null;
+    this.rawValue.set(value ?? null);
   }
 
   registerOnChange(fn: (value: number) => void): void {

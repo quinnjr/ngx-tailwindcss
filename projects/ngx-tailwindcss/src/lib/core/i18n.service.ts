@@ -544,9 +544,17 @@ export const TW_DEFAULT_TRANSLATIONS: TwTranslations = {
 };
 
 /**
+ * Partial translation overrides: any section, and any key within a section,
+ * may be omitted (missing keys fall back to the defaults).
+ */
+export type TwTranslationOverrides = {
+  [K in keyof TwTranslations]?: Partial<TwTranslations[K]>;
+};
+
+/**
  * Injection token for providing custom translations.
  */
-export const TW_TRANSLATIONS = new InjectionToken<Partial<TwTranslations>>('TW_TRANSLATIONS');
+export const TW_TRANSLATIONS = new InjectionToken<TwTranslationOverrides>('TW_TRANSLATIONS');
 
 /**
  * Injection token for the current locale.
@@ -564,7 +572,7 @@ const RTL_LANGUAGES = new Set(['ar', 'he', 'fa', 'ur', 'ps', 'sd', 'yi', 'dv']);
 @Injectable({ providedIn: 'root' })
 export class TwI18nService {
   private readonly document = inject(DOCUMENT);
-  private readonly customTranslations = signal<Partial<TwTranslations> | null>(null);
+  private readonly customTranslations = signal<TwTranslationOverrides | null>(null);
   private readonly _locale = signal<string>('en');
   private readonly _direction = signal<'ltr' | 'rtl'>('ltr');
 
@@ -584,22 +592,24 @@ export class TwI18nService {
 
     return this.deepMerge(
       TW_DEFAULT_TRANSLATIONS as unknown as Record<string, unknown>,
-      custom as unknown as Record<string, unknown>
+      custom
     ) as unknown as TwTranslations;
   });
 
   constructor() {
-    // Try to detect locale from Angular's LOCALE_ID or browser
-    try {
-      const localeId = inject(LOCALE_ID, { optional: true });
-      if (localeId) {
-        this.setLocale(localeId);
-      }
-    } catch {
-      // Use browser locale if available
-      if (typeof navigator !== 'undefined') {
-        this.setLocale(navigator.language || 'en');
-      }
+    // Resolve locale: explicit TW_LOCALE wins, then a non-default LOCALE_ID,
+    // then the browser locale (LOCALE_ID defaults to 'en-US' in Angular)
+    const twLocale = inject(TW_LOCALE, { optional: true });
+    const localeId = inject(LOCALE_ID, { optional: true });
+
+    if (twLocale) {
+      this.setLocale(twLocale);
+    } else if (localeId && localeId !== 'en-US') {
+      this.setLocale(localeId);
+    } else if (typeof navigator !== 'undefined' && navigator.language) {
+      this.setLocale(navigator.language);
+    } else if (localeId) {
+      this.setLocale(localeId);
     }
 
     // Try to inject custom translations
@@ -633,7 +643,7 @@ export class TwI18nService {
   /**
    * Set custom translations (merged with defaults).
    */
-  setTranslations(translations: Partial<TwTranslations>): void {
+  setTranslations(translations: TwTranslationOverrides): void {
     this.customTranslations.set(translations);
   }
 
@@ -714,7 +724,7 @@ export class TwI18nService {
 /**
  * Provider function for custom translations.
  */
-export function provideTwTranslations(translations: Partial<TwTranslations>) {
+export function provideTwTranslations(translations: TwTranslationOverrides) {
   return {
     provide: TW_TRANSLATIONS,
     useValue: translations,

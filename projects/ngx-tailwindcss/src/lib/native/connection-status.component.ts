@@ -1,56 +1,14 @@
-import { Component, input, output, computed } from '@angular/core';
+import { Component, computed, input, output } from '@angular/core';
 import { CommonModule } from '@angular/common';
 
 export type ConnectionState =
-  | 'connected'
-  | 'connecting'
-  | 'disconnected'
-  | 'error'
-  | 'syncing'
-  | 'synced';
+  'connected' | 'connecting' | 'disconnected' | 'error' | 'syncing' | 'synced';
 
 @Component({
   selector: 'tw-connection-status',
   standalone: true,
   imports: [CommonModule],
-  template: `
-    <div
-      [class]="containerClasses()"
-      (click)="statusClicked.emit()"
-      role="status"
-      [attr.aria-label]="ariaLabel()"
-    >
-      <!-- Status Indicator -->
-      <div class="relative flex-shrink-0">
-        <div [class]="dotClasses()"></div>
-        @if (isPulsing()) {
-          <div [class]="pulseClasses()"></div>
-        }
-      </div>
-
-      <!-- Label -->
-      @if (showLabel()) {
-        <span [class]="labelClasses()">{{ statusLabel() }}</span>
-      }
-
-      <!-- Last Synced -->
-      @if (showLastSynced() && lastSynced()) {
-        <span class="text-xs text-slate-500">
-          {{ formatLastSynced() }}
-        </span>
-      }
-
-      <!-- Retry Button -->
-      @if (showRetry() && (state() === 'error' || state() === 'disconnected')) {
-        <button
-          (click)="retry($event)"
-          class="ml-2 px-2 py-1 text-xs bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 rounded transition-colors"
-        >
-          Retry
-        </button>
-      }
-    </div>
-  `,
+  templateUrl: './connection-status.component.html',
 })
 export class TwConnectionStatusComponent {
   public readonly state = input<ConnectionState>('disconnected');
@@ -61,8 +19,8 @@ export class TwConnectionStatusComponent {
   public readonly compact = input(false);
   public readonly customLabels = input<Partial<Record<ConnectionState, string>>>({});
 
-  public readonly statusClicked = output<void>();
-  public readonly retryClicked = output<void>();
+  public readonly statusClicked = output();
+  public readonly retryClicked = output();
 
   private readonly defaultLabels: Record<ConnectionState, string> = {
     connected: 'Connected',

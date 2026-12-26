@@ -3,15 +3,20 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  effect,
   ElementRef,
+  inject,
   input,
+  NgZone,
   numberAttribute,
   OnDestroy,
   output,
+  PLATFORM_ID,
   signal,
   ViewChild,
 } from '@angular/core';
-import { CommonModule } from '@angular/common';
+import { CommonModule, isPlatformBrowser } from '@angular/common';
+import { prepareHiDpiCanvas } from './canvas-hidpi';
 
 export type VisualizerVariant = 'circular' | 'bars' | 'wave' | 'particles' | 'rings';
 export type VisualizerColorScheme = 'rainbow' | 'fire' | 'ocean' | 'neon' | 'mono' | 'custom';
@@ -51,14 +56,22 @@ export interface BeatEvent {
 export class TwVisualizerComponent implements AfterViewInit, OnDestroy {
   @ViewChild('canvas', { static: true }) canvasRef!: ElementRef<HTMLCanvasElement>;
 
+  private readonly zone = inject(NgZone);
+  private readonly platformId = inject(PLATFORM_ID);
+
   readonly analyserNode = input<AnalyserNode | undefined>(undefined);
+  /** Render animated mock data when no analyser node is connected (for demos). */
+  readonly demoMode = input(false);
   readonly width = input(400, { transform: numberAttribute });
   readonly height = input(400, { transform: numberAttribute });
   readonly variant = input<VisualizerVariant>('circular');
   readonly colorScheme = input<VisualizerColorScheme>('rainbow');
   readonly customColors = input<string[]>(['#FF0000', '#00FF00', '#0000FF']);
   readonly sensitivity = input(1.5, { transform: numberAttribute });
-  readonly smoothing = input(0.8, { transform: numberAttribute });
+  /** Smoothing factor applied to the analyser. When omitted, the node's existing smoothing is used untouched. */
+  readonly smoothing = input<number | undefined, unknown>(undefined, {
+    transform: v => (v == null ? undefined : numberAttribute(v)),
+  });
   readonly backgroundColor = input('#000000');
   readonly showBackground = input(true);
   readonly reactive = input(true); // React to audio amplitude
@@ -89,16 +102,33 @@ export class TwVisualizerComponent implements AfterViewInit, OnDestroy {
   private animationFrameId: number | null = null;
   private frequencyData: Uint8Array | null = null;
   private timeDomainData: Uint8Array | null = null;
-  private particles: (Particle | BeatParticle)[] = [];
+  private particles: Array<Particle | BeatParticle> = [];
   private rotation = 0;
+  private idleFrameDrawn = false;
 
   // Beat detection state
-  private energyHistory: number[] = [];
+  private readonly energyHistory: number[] = [];
   private beatTimestamps: number[] = [];
   private lastBeatTime = 0;
   private beatFlashIntensity = 0;
-  private beatRingRadius = 0;
+  // Start "expired" so no ring animates before the first detected beat
+  private beatRingRadius = Number.POSITIVE_INFINITY;
+  private beatResetTimer: ReturnType<typeof setTimeout> | null = null;
   private beatPulseScale = 1;
+
+  constructor() {
+    // Only configure the analyser when smoothing was explicitly provided;
+    // otherwise adapt to the node's existing configuration. Tracking both
+    // inputs also covers nodes bound after init (an AudioContext usually
+    // needs a user gesture first) and later smoothing changes.
+    effect(() => {
+      const analyser = this.analyserNode();
+      const smoothing = this.smoothing();
+      if (analyser && smoothing !== undefined) {
+        analyser.smoothingTimeConstant = smoothing;
+      }
+    });
+  }
 
   protected readonly containerClasses = computed(() => {
     const base = 'rounded-lg overflow-hidden';
@@ -106,27 +136,54 @@ export class TwVisualizerComponent implements AfterViewInit, OnDestroy {
   });
 
   ngAfterViewInit(): void {
+    // No canvas rendering during SSR (getContext / rAF are unavailable)
+    if (!isPlatformBrowser(this.platformId)) return;
+
     const canvas = this.canvasRef.nativeElement;
     this.ctx = canvas.getContext('2d');
 
-    const analyser = this.analyserNode();
-    if (analyser) {
-      analyser.smoothingTimeConstant = this.smoothing();
-      this.frequencyData = new Uint8Array(analyser.frequencyBinCount);
-      this.timeDomainData = new Uint8Array(analyser.fftSize);
-    } else {
-      // Mock data for demo
-      this.frequencyData = new Uint8Array(128);
-      this.timeDomainData = new Uint8Array(256);
-    }
-
-    this.draw();
+    // Draw loop never writes template state directly, so keep it out of the zone
+    this.zone.runOutsideAngular(() => {
+      this.draw();
+    });
   }
 
   ngOnDestroy(): void {
     if (this.animationFrameId) {
       cancelAnimationFrame(this.animationFrameId);
     }
+    if (this.beatResetTimer) {
+      clearTimeout(this.beatResetTimer);
+      this.beatResetTimer = null;
+    }
+  }
+
+  private scheduleNextFrame(): void {
+    if (this.animationFrameId) {
+      cancelAnimationFrame(this.animationFrameId);
+    }
+    this.animationFrameId = requestAnimationFrame(() => {
+      this.draw();
+    });
+  }
+
+  private drawIdleFrame(width: number, height: number): void {
+    if (!this.ctx) return;
+
+    if (this.showBackground()) {
+      this.ctx.fillStyle = this.backgroundColor();
+      this.ctx.fillRect(0, 0, width, height);
+    } else {
+      this.ctx.clearRect(0, 0, width, height);
+    }
+
+    // Subtle center line indicating an idle visualizer
+    this.ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)'; // slate-400/25
+    this.ctx.lineWidth = 1;
+    this.ctx.beginPath();
+    this.ctx.moveTo(0, height / 2);
+    this.ctx.lineTo(width, height / 2);
+    this.ctx.stroke();
   }
 
   private draw(): void {
@@ -136,23 +193,56 @@ export class TwVisualizerComponent implements AfterViewInit, OnDestroy {
     const width = this.width();
     const height = this.height();
 
-    canvas.width = width;
-    canvas.height = height;
+    // Size the backing store for the device pixel ratio (drawing uses CSS pixels).
+    // A resize clears the canvas, so the idle frame must be redrawn afterwards.
+    const prevBackingWidth = canvas.width;
+    const prevBackingHeight = canvas.height;
+    prepareHiDpiCanvas(canvas, this.ctx, width, height);
+    if (canvas.width !== prevBackingWidth || canvas.height !== prevBackingHeight) {
+      this.idleFrameDrawn = false;
+    }
 
     const analyser = this.analyserNode();
-    if (analyser && this.frequencyData && this.timeDomainData) {
+
+    // No data source and no demo mode: render a static idle frame and wait
+    if (!analyser && !this.demoMode()) {
+      if (!this.idleFrameDrawn) {
+        this.drawIdleFrame(width, height);
+        this.idleFrameDrawn = true;
+      }
+      this.scheduleNextFrame();
+      return;
+    }
+    this.idleFrameDrawn = false;
+
+    if (analyser) {
+      // (Re)create buffers to match the analyser (supports late-bound nodes)
+      if (this.frequencyData?.length !== analyser.frequencyBinCount) {
+        this.frequencyData = new Uint8Array(analyser.frequencyBinCount);
+      }
+      if (this.timeDomainData?.length !== analyser.fftSize) {
+        this.timeDomainData = new Uint8Array(analyser.fftSize);
+      }
       analyser.getByteFrequencyData(this.frequencyData as Uint8Array<ArrayBuffer>);
       analyser.getByteTimeDomainData(this.timeDomainData as Uint8Array<ArrayBuffer>);
-    } else if (this.frequencyData) {
-      // Generate mock data for demo visualization
+    } else {
+      // Demo mode: generate mock data for the visuals only
+      this.frequencyData ??= new Uint8Array(128);
+      this.timeDomainData ??= new Uint8Array(256);
       for (let i = 0; i < this.frequencyData.length; i++) {
         this.frequencyData[i] =
           Math.random() * 100 + Math.sin(Date.now() / 500 + i * 0.1) * 50 + 50;
       }
+      // Mock waveform centred on 128 (silence); an all-zero buffer would draw
+      // the 'wave' variant as a flat line pinned to the edge
+      const phase = Date.now() / 200;
+      for (let i = 0; i < this.timeDomainData.length; i++) {
+        this.timeDomainData[i] = Math.round(128 + Math.sin(phase + i * 0.2) * 48);
+      }
     }
 
-    // Beat detection
-    if (this.enableBeatDetection() && this.frequencyData) {
+    // Beat detection only runs on real analyser data — never on mock data
+    if (this.enableBeatDetection() && analyser && this.frequencyData) {
       this.detectBeat();
     }
 
@@ -171,21 +261,26 @@ export class TwVisualizerComponent implements AfterViewInit, OnDestroy {
 
     // Draw based on variant
     switch (this.variant()) {
-      case 'circular':
+      case 'circular': {
         this.drawCircular();
         break;
-      case 'bars':
+      }
+      case 'bars': {
         this.drawBars();
         break;
-      case 'wave':
+      }
+      case 'wave': {
         this.drawWave();
         break;
-      case 'particles':
+      }
+      case 'particles': {
         this.drawParticles();
         break;
-      case 'rings':
+      }
+      case 'rings': {
         this.drawRings();
         break;
+      }
     }
 
     // Draw beat overlay effects (foreground layer)
@@ -201,10 +296,7 @@ export class TwVisualizerComponent implements AfterViewInit, OnDestroy {
     this.beatRingRadius += 5;
 
     // Request next frame
-    if (this.animationFrameId) {
-      cancelAnimationFrame(this.animationFrameId);
-    }
-    this.animationFrameId = requestAnimationFrame(() => this.draw());
+    this.scheduleNextFrame();
   }
 
   private detectBeat(): void {
@@ -216,7 +308,7 @@ export class TwVisualizerComponent implements AfterViewInit, OnDestroy {
     // Calculate energy for different frequency bands
     const lowEnergy = this.getFrequencyBandEnergy(0, 0.1); // Bass (0-10%)
     const midEnergy = this.getFrequencyBandEnergy(0.1, 0.5); // Mids (10-50%)
-    const highEnergy = this.getFrequencyBandEnergy(0.5, 1.0); // Highs (50-100%)
+    const highEnergy = this.getFrequencyBandEnergy(0.5, 1); // Highs (50-100%)
 
     // Use selected bands
     let currentEnergy = 0;
@@ -253,7 +345,7 @@ export class TwVisualizerComponent implements AfterViewInit, OnDestroy {
 
     // Calculate variance for dynamic threshold
     const variance =
-      this.energyHistory.reduce((sum, e) => sum + Math.pow(e - averageEnergy, 2), 0) /
+      this.energyHistory.reduce((sum, e) => sum + (e - averageEnergy) ** 2, 0) /
       this.energyHistory.length;
     const stdDev = Math.sqrt(variance);
 
@@ -276,23 +368,6 @@ export class TwVisualizerComponent implements AfterViewInit, OnDestroy {
       const bpmWindow = 4000; // 4 seconds
       this.beatTimestamps = this.beatTimestamps.filter(t => now - t < bpmWindow);
 
-      // Update signals
-      this.isBeatActive.set(true);
-      this.beatIntensity.set(intensity);
-
-      // Calculate BPM
-      if (this.beatTimestamps.length > 1) {
-        const intervals: number[] = [];
-        for (let i = 1; i < this.beatTimestamps.length; i++) {
-          intervals.push(this.beatTimestamps[i] - this.beatTimestamps[i - 1]);
-        }
-        const avgInterval = intervals.reduce((a, b) => a + b, 0) / intervals.length;
-        const bpm = Math.round(60000 / avgInterval);
-        if (bpm > 40 && bpm < 240) {
-          this.currentBpm.set(bpm);
-        }
-      }
-
       // Trigger visual effects
       this.beatFlashIntensity = intensity;
       this.beatPulseScale = 1 + intensity * 0.3;
@@ -303,7 +378,6 @@ export class TwVisualizerComponent implements AfterViewInit, OnDestroy {
         this.spawnBeatParticles(intensity);
       }
 
-      // Emit event
       const frequency: 'low' | 'mid' | 'high' | 'all' =
         this.detectLowBeat() && this.detectMidBeat() && this.detectHighBeat()
           ? 'all'
@@ -313,14 +387,39 @@ export class TwVisualizerComponent implements AfterViewInit, OnDestroy {
               ? 'mid'
               : 'high';
 
-      this.beatDetected.emit({
-        timestamp: now,
-        intensity,
-        frequency,
-      });
+      // Re-enter the zone for template-feeding signal writes and outputs
+      this.zone.run(() => {
+        this.isBeatActive.set(true);
+        this.beatIntensity.set(intensity);
 
-      // Reset beat active after short delay
-      setTimeout(() => this.isBeatActive.set(false), 100);
+        // Calculate BPM
+        if (this.beatTimestamps.length > 1) {
+          const intervals: number[] = [];
+          for (let i = 1; i < this.beatTimestamps.length; i++) {
+            intervals.push(this.beatTimestamps[i] - this.beatTimestamps[i - 1]);
+          }
+          const avgInterval = intervals.reduce((a, b) => a + b, 0) / intervals.length;
+          const bpm = Math.round(60_000 / avgInterval);
+          if (bpm > 40 && bpm < 240) {
+            this.currentBpm.set(bpm);
+          }
+        }
+
+        this.beatDetected.emit({
+          timestamp: now,
+          intensity,
+          frequency,
+        });
+
+        // Reset beat active after short delay
+        if (this.beatResetTimer) {
+          clearTimeout(this.beatResetTimer);
+        }
+        this.beatResetTimer = setTimeout(() => {
+          this.beatResetTimer = null;
+          this.isBeatActive.set(false);
+        }, 100);
+      });
     }
   }
 
@@ -400,14 +499,12 @@ export class TwVisualizerComponent implements AfterViewInit, OnDestroy {
       this.ctx.fillRect(0, 0, width, height);
     }
 
-    if (mode === 'pulse') {
-      // Already handled by scaling in individual draw methods
-      // Add border pulse effect
-      if (this.beatFlashIntensity > 0.01) {
-        this.ctx.strokeStyle = this.hexToRgba(this.beatFlashColor(), this.beatFlashIntensity);
-        this.ctx.lineWidth = 4 + this.beatFlashIntensity * 8;
-        this.ctx.strokeRect(2, 2, width - 4, height - 4);
-      }
+    // Already handled by scaling in individual draw methods
+    // Add border pulse effect
+    if (mode === 'pulse' && this.beatFlashIntensity > 0.01) {
+      this.ctx.strokeStyle = this.hexToRgba(this.beatFlashColor(), this.beatFlashIntensity);
+      this.ctx.lineWidth = 4 + this.beatFlashIntensity * 8;
+      this.ctx.strokeRect(2, 2, width - 4, height - 4);
     }
 
     // Draw beat particles
@@ -435,16 +532,31 @@ export class TwVisualizerComponent implements AfterViewInit, OnDestroy {
         maxLife: 1,
         color: this.beatFlashColor(),
         isBeatParticle: true,
-      } as BeatParticle);
+      });
     }
   }
 
   private drawBeatParticles(): void {
     if (!this.ctx) return;
 
+    const width = this.width();
+    const height = this.height();
+
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i] as BeatParticle;
       if (!p.isBeatParticle) continue;
+
+      // Beat particles are animated here (not in drawParticles) so they move,
+      // fade and get removed regardless of the active variant.
+      p.x += p.vx;
+      p.y += p.vy;
+      p.life -= 0.02;
+      p.size *= 0.98;
+
+      if (p.life <= 0 || p.x < 0 || p.x > width || p.y < 0 || p.y > height) {
+        this.particles.splice(i, 1);
+        continue;
+      }
 
       // Draw with glow effect
       const gradient = this.ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.size * 2);
@@ -462,7 +574,7 @@ export class TwVisualizerComponent implements AfterViewInit, OnDestroy {
   private hexToRgba(hex: string, alpha: number): string {
     const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
     if (!result) return `rgba(255, 255, 255, ${alpha})`;
-    return `rgba(${parseInt(result[1], 16)}, ${parseInt(result[2], 16)}, ${parseInt(result[3], 16)}, ${alpha})`;
+    return `rgba(${Number.parseInt(result[1], 16)}, ${Number.parseInt(result[2], 16)}, ${Number.parseInt(result[3], 16)}, ${alpha})`;
   }
 
   private drawCircular(): void {
@@ -569,7 +681,8 @@ export class TwVisualizerComponent implements AfterViewInit, OnDestroy {
     for (let i = 0; i < this.timeDomainData.length; i++) {
       const x = (i / this.timeDomainData.length) * width;
       const value = (this.timeDomainData[i] / 128 - 1) * sensitivity;
-      const y = height / 2 + value * height * 0.4;
+      // Canvas y grows downward: positive samples must plot above the centre
+      const y = height / 2 - value * height * 0.4;
 
       if (i === 0) {
         this.ctx.moveTo(x, y);
@@ -630,6 +743,8 @@ export class TwVisualizerComponent implements AfterViewInit, OnDestroy {
     // Update and draw particles
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
+      // Beat particles are animated and drawn by drawBeatParticles()
+      if ((p as BeatParticle).isBeatParticle) continue;
 
       p.x += p.vx;
       p.y += p.vy;
@@ -719,16 +834,17 @@ export class TwVisualizerComponent implements AfterViewInit, OnDestroy {
         const index = Math.floor(position * (custom.length - 1));
         return custom[Math.min(index, custom.length - 1)];
       }
-      default:
+      default: {
         return '#ffffff';
+      }
     }
   }
 
   private getAverageFrequency(): number {
     if (!this.frequencyData) return 0;
     let sum = 0;
-    for (let i = 0; i < this.frequencyData.length; i++) {
-      sum += this.frequencyData[i];
+    for (const value of this.frequencyData) {
+      sum += value;
     }
     return sum / this.frequencyData.length;
   }

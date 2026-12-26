@@ -1,6 +1,6 @@
 import { Component } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { TwGridComponent, TwSimpleGridComponent, GridCols } from '@pegasusheavy/ngx-tailwindcss';
+import { TwGridComponent, TwSimpleGridComponent, GridCols } from 'ngx-tailwindcss';
 import { DemoSectionComponent, PageHeaderComponent } from '../../../shared/demo-section.component';
 
 @Component({

@@ -1,5 +1,4 @@
-import { Injectable, signal, computed } from '@angular/core';
-import { dynamicImport } from '../native/dynamic-import.util';
+import { computed, Injectable, signal } from '@angular/core';
 
 // ============================================================================
 // TYPES
@@ -11,11 +10,24 @@ import { dynamicImport } from '../native/dynamic-import.util';
 export type PlatformType = 'browser' | 'tauri' | 'electron';
 
 /**
+ * Error thrown when an operation has no meaningful implementation on the
+ * current platform (typically the browser, which cannot access the file
+ * system or produce real file paths)
+ */
+export class UnsupportedOnPlatformError extends Error {
+  constructor(operation: string, platform: PlatformType, hint?: string) {
+    super(`${operation} is not supported on platform "${platform}".${hint ? ` ${hint}` : ''}`);
+    this.name = 'UnsupportedOnPlatformError';
+  }
+}
+
+/**
  * File filter for dialogs
  */
 export interface FileFilter {
   name: string;
-  extensions: string[];
+  // readonly so the `as const` MUSIC_FILE_FILTERS presets are assignable
+  extensions: readonly string[];
 }
 
 /**
@@ -47,6 +59,12 @@ export interface FileInfo {
   extension: string;
   size?: number;
   lastModified?: Date;
+  /**
+   * The picked `File` (browser only, where `path` is just the file name and
+   * cannot be read by path); pass it to `readFileObject()` /
+   * `readFileObjectBinary()` to read its contents
+   */
+  file?: File;
 }
 
 /**
@@ -228,11 +246,11 @@ export class NativePlatformService {
   // PLATFORM DETECTION
   // =========================================================================
 
-  private async detectPlatform(): Promise<void> {
+  private detectPlatform(): void {
     // Check for Tauri
     if (typeof window !== 'undefined' && '__TAURI__' in window) {
       this._platform.set('tauri');
-      await this.initTauri();
+      this.initTauri();
       this._ready.set(true);
       return;
     }
@@ -252,18 +270,38 @@ export class NativePlatformService {
     this._ready.set(true);
   }
 
-  private async initTauri(): Promise<void> {
+  private initTauri(): void {
     try {
-      // Dynamic import of Tauri APIs
+      // Tauri (with `withGlobalTauri` enabled) pre-injects its API onto the
+      // window object; read those globals synchronously — no import involved
       const tauri = (window as unknown as { __TAURI__: Record<string, unknown> }).__TAURI__;
 
       if (tauri) {
         this.tauriDialog = tauri['dialog'] as TauriDialog;
-        this.tauriFs = tauri['fs'] as TauriFs;
         this.tauriPath = tauri['path'] as TauriPath;
-        this.tauriClipboard = tauri['clipboard'] as TauriClipboard;
         this.tauriShell = tauri['shell'] as TauriShell;
-        this.tauriWindow = tauri['window'] as TauriWindow;
+
+        // Tauri 2 (the supported peer) renamed several v1 APIs; map them onto
+        // the v1-shaped interfaces used below so neither version throws
+        // "is not a function"
+        const fs = tauri['fs'] as Record<string, unknown> | undefined;
+        this.tauriFs = fs
+          ? ({
+              ...fs,
+              readBinaryFile: fs['readBinaryFile'] ?? fs['readFile'],
+              writeBinaryFile: fs['writeBinaryFile'] ?? fs['writeFile'],
+              removeFile: fs['removeFile'] ?? fs['remove'],
+            } as unknown as TauriFs)
+          : null;
+        // v2: plugin-clipboard-manager is exposed as `clipboardManager`
+        this.tauriClipboard = (tauri['clipboardManager'] ?? tauri['clipboard']) as TauriClipboard;
+        // The window module exports no free `setTitle()` etc.: the methods live
+        // on the current window (v2 `getCurrentWindow()`, v1 `appWindow`)
+        const win = tauri['window'] as
+          { getCurrentWindow?: () => TauriWindow; appWindow?: TauriWindow } | undefined;
+        this.tauriWindow =
+          (typeof win?.getCurrentWindow === 'function' ? win.getCurrentWindow() : win?.appWindow) ??
+          null;
       }
     } catch (error) {
       console.warn('Failed to initialize Tauri APIs:', error);
@@ -276,7 +314,17 @@ export class NativePlatformService {
 
   /**
    * Open a file dialog
+   *
+   * Browser semantics: the picker is an `<input type="file">`, which honours
+   * `multiple` and `filters` (as its `accept` list) but has no title or
+   * starting directory, so `title` / `defaultPath` are not applied. It also
+   * cannot pick a directory itself (no path, and `webkitdirectory` yields the
+   * files inside it rather than the directory), so `directory: true` throws
+   * {@link UnsupportedOnPlatformError} instead of returning a file list in
+   * place of the requested directory.
+   *
    * @returns File info or null if cancelled
+   * @throws UnsupportedOnPlatformError for `directory: true` in the browser
    */
   async openFile(options: OpenFileOptions = {}): Promise<FileInfo | FileInfo[] | null> {
     const platform = this._platform();
@@ -287,6 +335,14 @@ export class NativePlatformService {
 
     if (platform === 'electron' && this.electronApi) {
       return this.openFileElectron(options);
+    }
+
+    if (options.directory) {
+      throw new UnsupportedOnPlatformError(
+        'openFile({ directory: true })',
+        platform,
+        'The browser file picker cannot select a directory.'
+      );
     }
 
     // Browser fallback using input element
@@ -341,41 +397,54 @@ export class NativePlatformService {
       input.type = 'file';
       input.multiple = options.multiple ?? false;
 
-      if (options.filters && options.filters.length > 0) {
-        const extensions = options.filters.flatMap(f => f.extensions.map(e => `.${e}`));
-        input.accept = extensions.join(',');
+      const extensions = options.filters?.flatMap(f => f.extensions) ?? [];
+      // '*' (e.g. MUSIC_FILE_FILTERS.all) means any file: `accept` has no
+      // wildcard extension (".*" would only match files with a literal "*"
+      // extension on some platforms), so leave it unrestricted
+      if (extensions.length > 0 && !extensions.includes('*')) {
+        input.accept = extensions.map(e => `.${e}`).join(',');
       }
 
-      input.onchange = async () => {
+      input.addEventListener('change', () => {
         if (!input.files || input.files.length === 0) {
           resolve(null);
           return;
         }
 
-        const files = Array.from(input.files).map(file => ({
+        const files = [...input.files].map((file): FileInfo => ({
           path: file.name, // Browser doesn't expose full path
           name: file.name,
-          extension: file.name.split('.').pop() || '',
+          // No dot -> no extension (not the whole name), as in getFileInfo()
+          extension: file.name.includes('.') ? file.name.split('.').pop()! : '',
           size: file.size,
           lastModified: new Date(file.lastModified),
-          _file: file, // Store File object for reading
+          file, // The browser cannot read by path: expose the File for reading
         }));
 
         if (options.multiple) {
-          resolve(files as FileInfo[]);
+          resolve(files);
         } else {
-          resolve(files[0] as FileInfo);
+          resolve(files[0]);
         }
-      };
+      });
 
-      input.oncancel = () => resolve(null);
+      input.addEventListener('cancel', () => {
+        resolve(null);
+      });
       input.click();
     });
   }
 
   /**
    * Open a save file dialog
-   * @returns Selected path or null if cancelled
+   *
+   * Browser semantics: the browser has no save dialog that can produce a real
+   * file system path or signal cancellation, so this throws
+   * {@link UnsupportedOnPlatformError} instead of fabricating a path — use
+   * `writeTextFile()` / `downloadBlob()` to trigger a download instead.
+   *
+   * @returns Selected path or null if cancelled (Tauri/Electron)
+   * @throws UnsupportedOnPlatformError in the browser
    */
   async saveFile(options: SaveFileOptions = {}): Promise<string | null> {
     const platform = this._platform();
@@ -402,8 +471,13 @@ export class NativePlatformService {
       return result.canceled ? null : (result.filePath ?? null);
     }
 
-    // Browser fallback - just return the suggested filename
-    return options.defaultPath || 'untitled';
+    // Browser: no dialog can produce a real path or signal cancellation, so
+    // fail loudly instead of fabricating a result
+    throw new UnsupportedOnPlatformError(
+      'saveFile',
+      'browser',
+      'Use writeTextFile() or downloadBlob() to trigger a download instead.'
+    );
   }
 
   // =========================================================================
@@ -425,8 +499,10 @@ export class NativePlatformService {
       return readFile(path);
     }
 
-    // Browser fallback - path is actually a File object stored during open
-    throw new Error('File reading not supported in browser. Use the File API directly.');
+    // Browser: paths cannot be read; openFile() exposes the picked File instead
+    throw new Error(
+      'File reading not supported in browser. Pass the `file` from openFile() to readFileObject().'
+    );
   }
 
   /**
@@ -444,7 +520,9 @@ export class NativePlatformService {
       return readFile(path);
     }
 
-    throw new Error('Binary file reading not supported in browser. Use the File API directly.');
+    throw new Error(
+      'Binary file reading not supported in browser. Pass the `file` from openFile() to readFileObjectBinary().'
+    );
   }
 
   /**
@@ -494,6 +572,12 @@ export class NativePlatformService {
 
   /**
    * Check if a file exists
+   *
+   * Browser semantics: the browser cannot query the file system, so this
+   * throws {@link UnsupportedOnPlatformError} instead of fabricating `false`
+   * for every path — work with `File` objects from `openFile()` instead.
+   *
+   * @throws UnsupportedOnPlatformError in the browser
    */
   async fileExists(path: string): Promise<boolean> {
     const platform = this._platform();
@@ -507,7 +591,13 @@ export class NativePlatformService {
       return exists(path);
     }
 
-    return false;
+    // Browser: the file system cannot be queried, so fail loudly instead of
+    // reporting "does not exist" for every path
+    throw new UnsupportedOnPlatformError(
+      'fileExists',
+      'browser',
+      'Work with File objects from openFile() / the File API instead.'
+    );
   }
 
   /**
@@ -597,7 +687,7 @@ export class NativePlatformService {
     }
 
     // Simple path join for browser/electron
-    return paths.join('/').replace(/\/+/g, '/');
+    return paths.join('/').replaceAll(/\/+/g, '/');
   }
 
   /**
@@ -605,15 +695,22 @@ export class NativePlatformService {
    */
   async getFileInfo(path: string): Promise<FileInfo> {
     const platform = this._platform();
-    let name = path;
-    let extension = '';
+    let name: string;
+    let extension: string;
 
     if (platform === 'tauri' && this.tauriPath) {
       name = await this.tauriPath.basename(path);
-      extension = await this.tauriPath.extname(path);
+      try {
+        extension = await this.tauriPath.extname(path);
+      } catch {
+        // Tauri's extname rejects ("Couldn't get the extension of the file" /
+        // NoExtension) for any path without one — e.g. every directory picked
+        // with `openFile({ directory: true })` — instead of returning ''
+        extension = '';
+      }
     } else {
       const parts = path.split(/[/\\]/);
-      name = parts[parts.length - 1];
+      name = parts.at(-1) ?? path;
       const extParts = name.split('.');
       extension = extParts.length > 1 ? extParts.pop()! : '';
     }
@@ -721,8 +818,29 @@ export class NativePlatformService {
       return openExternal(path);
     }
 
-    // Browser fallback
-    window.open(path, '_blank');
+    // Browser fallback. Only navigable web schemes: a `javascript:` (or
+    // `data:`) URL would run script in a window that inherits this app's origin.
+    // The app's own scheme is also allowed so relative paths keep working when
+    // the app is served from file:, tauri:, capacitor: etc. — but never a
+    // script-capable scheme, even when the app itself runs from one (e.g. a
+    // `blob:` or `data:` document), since such a URL can carry arbitrary HTML.
+    const base = new URL(document.baseURI);
+    const url = new URL(path, base);
+    if (
+      // eslint-disable-next-line no-script-url -- scheme denylist, not a URL
+      ['javascript:', 'data:', 'vbscript:', 'blob:'].includes(url.protocol) ||
+      (!['http:', 'https:', 'mailto:', 'tel:'].includes(url.protocol) &&
+        url.protocol !== base.protocol)
+    ) {
+      throw new UnsupportedOnPlatformError(
+        `openExternal (${url.protocol} URL)`,
+        'browser',
+        'Only http(s), mailto and tel URLs can be opened.'
+      );
+    }
+    // noopener: the opened page must not get a window.opener handle to this
+    // app (reverse tabnabbing)
+    window.open(url.href, '_blank', 'noopener,noreferrer');
   }
 
   // =========================================================================
@@ -799,9 +917,9 @@ export class NativePlatformService {
 
     // Browser fallback
     if (document.fullscreenElement) {
-      document.exitFullscreen();
+      void document.exitFullscreen();
     } else {
-      document.documentElement.requestFullscreen();
+      void document.documentElement.requestFullscreen();
     }
   }
 
@@ -825,6 +943,7 @@ export class NativePlatformService {
     }
 
     // Browser fallback
+    // eslint-disable-next-line no-alert -- intentional user-facing fallback
     alert(message);
   }
 
@@ -853,6 +972,7 @@ export class NativePlatformService {
     }
 
     // Browser fallback
+    // eslint-disable-next-line no-alert -- intentional user-facing fallback
     return confirm(message);
   }
 
@@ -863,7 +983,8 @@ export class NativePlatformService {
     const platform = this._platform();
 
     if (platform === 'tauri' && this.tauriDialog) {
-      return this.tauriDialog.message(message, { title, type: 'error' } as unknown);
+      // v2 reads `kind`, v1 read `type`
+      return this.tauriDialog.message(message, { title, kind: 'error', type: 'error' });
     }
 
     if (platform === 'electron' && this.electronApi) {
@@ -875,6 +996,7 @@ export class NativePlatformService {
     }
 
     // Browser fallback
+    // eslint-disable-next-line no-alert -- intentional user-facing fallback
     alert(`${title}: ${message}`);
   }
 
@@ -898,10 +1020,14 @@ export class NativePlatformService {
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
-    document.body.appendChild(a);
+    document.body.append(a);
     a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    a.remove();
+    // Revoking synchronously after click() can cancel the download in some
+    // browsers (the download starts asynchronously); defer it as FileSaver does
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 40_000);
   }
 
   /**
@@ -910,8 +1036,12 @@ export class NativePlatformService {
   async readFileObject(file: File): Promise<string> {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as string);
-      reader.onerror = () => reject(reader.error);
+      reader.addEventListener('load', () => {
+        resolve(reader.result as string);
+      });
+      reader.addEventListener('error', () => {
+        reject(reader.error ?? new Error('Failed to read file'));
+      });
       reader.readAsText(file);
     });
   }
@@ -922,8 +1052,12 @@ export class NativePlatformService {
   async readFileObjectBinary(file: File): Promise<ArrayBuffer> {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as ArrayBuffer);
-      reader.onerror = () => reject(reader.error);
+      reader.addEventListener('load', () => {
+        resolve(reader.result as ArrayBuffer);
+      });
+      reader.addEventListener('error', () => {
+        reject(reader.error ?? new Error('Failed to read file'));
+      });
       reader.readAsArrayBuffer(file);
     });
   }

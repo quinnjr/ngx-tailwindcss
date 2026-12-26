@@ -1,15 +1,15 @@
 import {
   Component,
+  computed,
+  DestroyRef,
+  effect,
+  ElementRef,
+  inject,
   input,
+  NgZone,
   output,
   signal,
-  computed,
-  ElementRef,
   viewChild,
-  effect,
-  inject,
-  NgZone,
-  DestroyRef,
 } from '@angular/core';
 import { CommonModule, DOCUMENT } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -30,98 +30,7 @@ export interface PanelConfig {
   selector: 'tw-resizable-panels',
   standalone: true,
   imports: [CommonModule],
-  template: `
-    <div
-      #container
-      [class]="containerClasses()"
-      [style.--panel-1-size]="panel1Size() + '%'"
-      [style.--panel-2-size]="panel2Size() + '%'"
-    >
-      <!-- Panel 1 -->
-      <div
-        [class]="panelClasses(0)"
-        [style.flex-basis]="panel1Collapsed() ? '0%' : panel1Size() + '%'"
-        [class.hidden]="panel1Collapsed()"
-      >
-        <ng-content select="[panel1]"></ng-content>
-      </div>
-
-      <!-- Resize Handle -->
-      <div
-        [class]="handleClasses()"
-        (mousedown)="startResize($event)"
-        (dblclick)="resetSize()"
-        (touchstart)="startResize($event)"
-      >
-        <div [class]="handleIndicatorClasses()"></div>
-
-        <!-- Collapse Buttons -->
-        @if (showCollapseButtons()) {
-          <div [class]="collapseButtonsClasses()">
-            @if (panel1Config()?.collapsible) {
-              <button
-                (click)="togglePanel1Collapse()"
-                class="p-1 hover:bg-slate-300 dark:hover:bg-slate-600 rounded"
-                [title]="panel1Collapsed() ? 'Expand' : 'Collapse'"
-              >
-                <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  @if (direction() === 'horizontal') {
-                    <path
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      stroke-width="2"
-                      [attr.d]="panel1Collapsed() ? 'M13 5l7 7-7 7' : 'M11 19l-7-7 7-7'"
-                    />
-                  } @else {
-                    <path
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      stroke-width="2"
-                      [attr.d]="panel1Collapsed() ? 'M19 13l-7 7-7-7' : 'M5 11l7-7 7 7'"
-                    />
-                  }
-                </svg>
-              </button>
-            }
-            @if (panel2Config()?.collapsible) {
-              <button
-                (click)="togglePanel2Collapse()"
-                class="p-1 hover:bg-slate-300 dark:hover:bg-slate-600 rounded"
-                [title]="panel2Collapsed() ? 'Expand' : 'Collapse'"
-              >
-                <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  @if (direction() === 'horizontal') {
-                    <path
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      stroke-width="2"
-                      [attr.d]="panel2Collapsed() ? 'M11 19l-7-7 7-7' : 'M13 5l7 7-7 7'"
-                    />
-                  } @else {
-                    <path
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      stroke-width="2"
-                      [attr.d]="panel2Collapsed() ? 'M5 11l7-7 7 7' : 'M19 13l-7 7-7-7'"
-                    />
-                  }
-                </svg>
-              </button>
-            }
-          </div>
-        }
-      </div>
-
-      <!-- Panel 2 -->
-      <div
-        [class]="panelClasses(1)"
-        [style.flex-basis]="panel2Collapsed() ? '0%' : panel2Size() + '%'"
-        [class.hidden]="panel2Collapsed()"
-      >
-        <ng-content select="[panel2]"></ng-content>
-      </div>
-    </div>
-  `,
+  templateUrl: './resizable-panels.component.html',
 })
 export class TwResizablePanelsComponent {
   private readonly document = inject(DOCUMENT);
@@ -149,7 +58,13 @@ export class TwResizablePanelsComponent {
   public readonly panel2Collapsed = signal(false);
   public readonly isResizing = signal(false);
 
+  /** Cleanup for the document listeners of an in-progress drag */
+  private activeResizeEnd: (() => void) | null = null;
+
   constructor() {
+    // Ensure document listeners are removed if the component is destroyed mid-drag
+    this.destroyRef.onDestroy(() => this.activeResizeEnd?.());
+
     effect(() => {
       this.panel1Size.set(this.defaultSplit());
     });
@@ -190,9 +105,8 @@ export class TwResizablePanelsComponent {
         ? 'cursor-col-resize'
         : 'cursor-row-resize'
       : '';
-    const size = dir === 'horizontal' ? `w-${this.handleSize()}` : `h-${this.handleSize()}`;
 
-    return `${baseClasses} ${size} ${cursor} ${dir === 'horizontal' ? 'cursor-col-resize' : 'cursor-row-resize'}`;
+    return `${baseClasses} ${cursor} ${dir === 'horizontal' ? 'cursor-col-resize' : 'cursor-row-resize'}`;
   });
 
   public readonly handleIndicatorClasses = computed(() => {
@@ -205,10 +119,13 @@ export class TwResizablePanelsComponent {
 
   public readonly collapseButtonsClasses = computed(() => {
     const dir = this.direction();
-    return `absolute ${dir === 'horizontal' ? 'top-2 left-1/2 -translate-x-1/2 flex-col' : 'left-2 top-1/2 -translate-y-1/2 flex-row'} flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity`;
+    return `absolute ${dir === 'horizontal' ? 'top-2 left-1/2 -translate-x-1/2 flex-col' : 'left-2 top-1/2 -translate-y-1/2 flex-row'} flex gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity`;
   });
 
   public startResize(event: MouseEvent | TouchEvent): void {
+    // The collapse buttons sit inside the handle: preventing a touchstart on
+    // them would suppress their click, so they never start a resize
+    if ((event.target as Element | null)?.closest?.('button')) return;
     event.preventDefault();
     this.isResizing.set(true);
 
@@ -228,8 +145,8 @@ export class TwResizablePanelsComponent {
       let newSize = startSize + deltaPercent;
 
       // Apply constraints
-      const min = Math.max(this.minSize(), this.panel1Config()?.minSize || 0);
-      const max = Math.min(this.maxSize(), this.panel1Config()?.maxSize || 100);
+      const min = this.minPanel1Size();
+      const max = this.maxPanel1Size();
       newSize = Math.max(min, Math.min(max, newSize));
 
       this.ngZone.run(() => {
@@ -246,12 +163,61 @@ export class TwResizablePanelsComponent {
       this.document.removeEventListener('mouseup', handleEnd);
       this.document.removeEventListener('touchmove', handleMove);
       this.document.removeEventListener('touchend', handleEnd);
+      this.activeResizeEnd = null;
     };
 
-    this.document.addEventListener('mousemove', handleMove);
-    this.document.addEventListener('mouseup', handleEnd);
-    this.document.addEventListener('touchmove', handleMove);
-    this.document.addEventListener('touchend', handleEnd);
+    this.activeResizeEnd = handleEnd;
+    this.ngZone.runOutsideAngular(() => {
+      this.document.addEventListener('mousemove', handleMove);
+      this.document.addEventListener('mouseup', handleEnd);
+      this.document.addEventListener('touchmove', handleMove);
+      this.document.addEventListener('touchend', handleEnd);
+    });
+  }
+
+  /** Lower / upper bound for panel 1, combining the inputs with its config */
+  public readonly minPanel1Size = computed(() =>
+    Math.max(this.minSize(), this.panel1Config()?.minSize || 0)
+  );
+  public readonly maxPanel1Size = computed(() =>
+    Math.min(this.maxSize(), this.panel1Config()?.maxSize || 100)
+  );
+
+  /** Keyboard resizing for the focusable separator (WAI-ARIA window splitter). */
+  public onHandleKeydown(event: KeyboardEvent): void {
+    const isHorizontal = this.direction() === 'horizontal';
+    const step = event.shiftKey ? 10 : 2;
+    const decrease = isHorizontal ? 'ArrowLeft' : 'ArrowUp';
+    const increase = isHorizontal ? 'ArrowRight' : 'ArrowDown';
+    const min = this.minPanel1Size();
+    const max = this.maxPanel1Size();
+    let newSize: number;
+
+    switch (event.key) {
+      case decrease: {
+        newSize = this.panel1Size() - step;
+        break;
+      }
+      case increase: {
+        newSize = this.panel1Size() + step;
+        break;
+      }
+      case 'Home': {
+        newSize = min;
+        break;
+      }
+      case 'End': {
+        newSize = max;
+        break;
+      }
+      default: {
+        return;
+      }
+    }
+    event.preventDefault();
+    newSize = Math.max(min, Math.min(max, newSize));
+    this.panel1Size.set(newSize);
+    this.sizeChanged.emit({ panel1: newSize, panel2: 100 - newSize });
   }
 
   public resetSize(): void {

@@ -1,11 +1,8 @@
-import { Injectable, inject, signal } from '@angular/core';
+import { inject, Injectable, OnDestroy, signal } from '@angular/core';
 import { NativeAppPlatformService } from './platform.service';
-import { Platform } from './native.types';
 import { Observable, Subject } from 'rxjs';
 import { dynamicImport } from './dynamic-import.util';
-
-const PLATFORM_TAURI: Platform = 'tauri';
-const PLATFORM_ELECTRON: Platform = 'electron';
+import { loadElectronIpc, subscribeElectronIpc } from './electron-bridge.util';
 
 export interface UpdateInfo {
   currentVersion: string;
@@ -22,18 +19,12 @@ export interface UpdateProgress {
 }
 
 export type UpdateStatus =
-  | 'idle'
-  | 'checking'
-  | 'available'
-  | 'not-available'
-  | 'downloading'
-  | 'downloaded'
-  | 'error';
+  'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error';
 
 @Injectable({
   providedIn: 'root',
 })
-export class UpdateService {
+export class UpdateService implements OnDestroy {
   private readonly platformService = inject(NativeAppPlatformService);
 
   public readonly status = signal<UpdateStatus>('idle');
@@ -47,20 +38,20 @@ export class UpdateService {
   private readonly updateDownloaded$ = new Subject<void>();
   private readonly updateError$ = new Subject<string>();
 
+  private readonly unsubscribers: Array<() => void> = [];
+  private destroyed = false;
+
   constructor() {
     this.checkSupport();
-    this.setupListeners();
+    void this.setupListeners();
   }
 
-  private async checkSupport(): Promise<void> {
-    const platform = this.platformService.platform();
-    this.isSupported.set(platform === PLATFORM_TAURI || platform === PLATFORM_ELECTRON);
+  private checkSupport(): void {
+    this.isSupported.set(this.platformService.isTauri() || this.platformService.isElectron());
   }
 
   private async setupListeners(): Promise<void> {
-    const platform = this.platformService.platform();
-
-    if (platform === PLATFORM_ELECTRON) {
+    if (this.platformService.isElectron()) {
       await this.setupElectronListeners();
     }
   }
@@ -82,18 +73,20 @@ export class UpdateService {
   }
 
   public async checkForUpdates(): Promise<UpdateInfo | null> {
-    const platform = this.platformService.platform();
     this.status.set('checking');
     this.error.set(null);
 
     try {
-      if (platform === PLATFORM_TAURI) {
+      if (this.platformService.isTauri()) {
         return await this.checkTauriUpdates();
-      } else if (platform === PLATFORM_ELECTRON) {
+      }
+      if (this.platformService.isElectron()) {
         return await this.checkElectronUpdates();
       }
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Failed to check for updates';
+      // No native updater on this platform; settle on a terminal status.
+      this.status.set('not-available');
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : 'Failed to check for updates';
       this.status.set('error');
       this.error.set(errorMessage);
       this.updateError$.next(errorMessage);
@@ -103,18 +96,23 @@ export class UpdateService {
   }
 
   public async downloadUpdate(): Promise<void> {
-    const platform = this.platformService.platform();
     this.status.set('downloading');
     this.progress.set({ percent: 0, bytesDownloaded: 0, bytesTotal: 0 });
 
     try {
-      if (platform === PLATFORM_TAURI) {
+      if (this.platformService.isTauri()) {
         await this.downloadTauriUpdate();
-      } else if (platform === PLATFORM_ELECTRON) {
+      } else if (this.platformService.isElectron()) {
         await this.downloadElectronUpdate();
+      } else {
+        // No native updater on this platform; don't strand 'downloading'.
+        const errorMessage = 'Updates are not supported on this platform';
+        this.status.set('error');
+        this.error.set(errorMessage);
+        this.updateError$.next(errorMessage);
       }
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Failed to download update';
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : 'Failed to download update';
       this.status.set('error');
       this.error.set(errorMessage);
       this.updateError$.next(errorMessage);
@@ -122,16 +120,14 @@ export class UpdateService {
   }
 
   public async installUpdate(): Promise<void> {
-    const platform = this.platformService.platform();
-
     try {
-      if (platform === PLATFORM_TAURI) {
+      if (this.platformService.isTauri()) {
         await this.installTauriUpdate();
-      } else if (platform === PLATFORM_ELECTRON) {
+      } else if (this.platformService.isElectron()) {
         await this.installElectronUpdate();
       }
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Failed to install update';
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : 'Failed to install update';
       this.status.set('error');
       this.error.set(errorMessage);
       this.updateError$.next(errorMessage);
@@ -140,29 +136,35 @@ export class UpdateService {
 
   private async setupElectronListeners(): Promise<void> {
     try {
-      const { ipcRenderer } = await dynamicImport('electron');
+      const { ipcRenderer } = await loadElectronIpc();
+      // Destroyed while the bridge was resolving: don't attach listeners
+      if (this.destroyed) return;
 
-      ipcRenderer.on('update-available', (_event: unknown, info: UpdateInfo) => {
+      const listen = (channel: string, listener: (event: unknown, ...args: any[]) => void) => {
+        this.unsubscribers.push(subscribeElectronIpc(ipcRenderer, channel, listener));
+      };
+
+      listen('update-available', (_event: unknown, info: UpdateInfo) => {
         this.status.set('available');
         this.updateInfo.set(info);
         this.updateAvailable$.next(info);
       });
 
-      ipcRenderer.on('update-not-available', () => {
+      listen('update-not-available', () => {
         this.status.set('not-available');
       });
 
-      ipcRenderer.on('download-progress', (_event: unknown, progress: UpdateProgress) => {
+      listen('download-progress', (_event: unknown, progress: UpdateProgress) => {
         this.progress.set(progress);
         this.downloadProgress$.next(progress);
       });
 
-      ipcRenderer.on('update-downloaded', () => {
+      listen('update-downloaded', () => {
         this.status.set('downloaded');
         this.updateDownloaded$.next();
       });
 
-      ipcRenderer.on('update-error', (_event: unknown, error: string) => {
+      listen('update-error', (_event: unknown, error: string) => {
         this.status.set('error');
         this.error.set(error);
         this.updateError$.next(error);
@@ -170,6 +172,16 @@ export class UpdateService {
     } catch (error) {
       console.error('Failed to setup Electron updater listeners:', error);
     }
+  }
+
+  /** Remove the updater IPC listeners and complete the event streams. */
+  public ngOnDestroy(): void {
+    this.destroyed = true;
+    for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe();
+    this.updateAvailable$.complete();
+    this.downloadProgress$.complete();
+    this.updateDownloaded$.complete();
+    this.updateError$.complete();
   }
 
   private async checkTauriUpdates(): Promise<UpdateInfo | null> {
@@ -197,7 +209,7 @@ export class UpdateService {
   }
 
   private async checkElectronUpdates(): Promise<UpdateInfo | null> {
-    const { ipcRenderer } = await dynamicImport('electron');
+    const { ipcRenderer } = await loadElectronIpc();
     const result = (await ipcRenderer.invoke('check-for-updates')) as {
       updateAvailable?: boolean;
       currentVersion?: string;
@@ -228,33 +240,50 @@ export class UpdateService {
     const update = await updater.check();
 
     if (update?.available) {
-      await update.downloadAndInstall((event: { event: string; data?: { contentLength?: number; chunkLength?: number } }) => {
-        if (event.event === 'Started') {
-          const total = event.data?.contentLength || 0;
-          this.progress.set({ percent: 0, bytesDownloaded: 0, bytesTotal: total });
-        } else if (event.event === 'Progress') {
-          const current = this.progress();
-          if (current) {
-            const downloaded = current.bytesDownloaded + (event.data?.chunkLength || 0);
-            const percent = current.bytesTotal > 0 ? (downloaded / current.bytesTotal) * 100 : 0;
-            const newProgress = {
-              percent,
-              bytesDownloaded: downloaded,
-              bytesTotal: current.bytesTotal,
-            };
-            this.progress.set(newProgress);
-            this.downloadProgress$.next(newProgress);
+      await update.downloadAndInstall(
+        (event: { event: string; data?: { contentLength?: number; chunkLength?: number } }) => {
+          switch (event.event) {
+            case 'Started': {
+              const total = event.data?.contentLength || 0;
+              this.progress.set({ percent: 0, bytesDownloaded: 0, bytesTotal: total });
+
+              break;
+            }
+            case 'Progress': {
+              const current = this.progress();
+              if (current) {
+                const downloaded = current.bytesDownloaded + (event.data?.chunkLength || 0);
+                const percent =
+                  current.bytesTotal > 0 ? (downloaded / current.bytesTotal) * 100 : 0;
+                const newProgress = {
+                  percent,
+                  bytesDownloaded: downloaded,
+                  bytesTotal: current.bytesTotal,
+                };
+                this.progress.set(newProgress);
+                this.downloadProgress$.next(newProgress);
+              }
+
+              break;
+            }
+            case 'Finished': {
+              this.status.set('downloaded');
+              this.updateDownloaded$.next();
+
+              break;
+            }
+            // No default
           }
-        } else if (event.event === 'Finished') {
-          this.status.set('downloaded');
-          this.updateDownloaded$.next();
         }
-      });
+      );
+    } else {
+      // Update disappeared between check and download; don't strand 'downloading'.
+      this.status.set('not-available');
     }
   }
 
   private async downloadElectronUpdate(): Promise<void> {
-    const { ipcRenderer } = await dynamicImport('electron');
+    const { ipcRenderer } = await loadElectronIpc();
     ipcRenderer.send('download-update');
   }
 
@@ -264,7 +293,7 @@ export class UpdateService {
   }
 
   private async installElectronUpdate(): Promise<void> {
-    const { ipcRenderer } = await dynamicImport('electron');
+    const { ipcRenderer } = await loadElectronIpc();
     ipcRenderer.send('quit-and-install');
   }
 }

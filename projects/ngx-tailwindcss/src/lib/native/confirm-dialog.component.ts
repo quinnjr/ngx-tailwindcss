@@ -1,13 +1,17 @@
 import {
-  Component,
   ChangeDetectionStrategy,
-  input,
-  output,
+  Component,
   computed,
   HostListener,
+  input,
+  output,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { TwFocusTrapDirective } from '../directives';
+import { claimNativeEscape, trackNativeEscapeLayer } from './native-escape-layer.util';
 import { AlertDialogType } from './native.types';
+
+let nextConfirmDialogId = 0;
 
 /**
  * Confirmation dialog component
@@ -28,81 +32,18 @@ import { AlertDialogType } from './native.types';
 @Component({
   selector: 'tw-native-confirm-dialog',
   standalone: true,
-  imports: [CommonModule],
-  template: `
-    @if (open()) {
-      <!-- Backdrop -->
-      <div
-        class="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4"
-        (click)="onCancel()"
-      >
-        <!-- Dialog -->
-        <div
-          class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl max-w-md w-full overflow-hidden"
-          role="dialog"
-          [attr.aria-labelledby]="'confirm-title'"
-          [attr.aria-describedby]="'confirm-message'"
-          (click)="$event.stopPropagation()"
-        >
-          <!-- Header with icon -->
-          <div class="flex items-start gap-4 p-6">
-            <!-- Icon -->
-            <div [class]="iconContainerClasses()">
-              @if (destructive()) {
-                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    stroke-width="2"
-                    d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
-                  />
-                </svg>
-              } @else {
-                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    stroke-width="2"
-                    d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-                  />
-                </svg>
-              }
-            </div>
-
-            <!-- Content -->
-            <div class="flex-1">
-              <h3 id="confirm-title" class="text-lg font-semibold text-gray-900 dark:text-gray-100">
-                {{ title() }}
-              </h3>
-              <p id="confirm-message" class="mt-2 text-sm text-gray-600 dark:text-gray-400">
-                {{ message() }}
-              </p>
-            </div>
-          </div>
-
-          <!-- Footer -->
-          <div class="px-6 py-4 bg-gray-50 dark:bg-gray-900/50 flex justify-end gap-3">
-            <button
-              type="button"
-              class="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-600 transition-colors"
-              (click)="onCancel()"
-            >
-              {{ cancelLabel() }}
-            </button>
-            <button type="button" [class]="confirmButtonClasses()" (click)="onConfirm()">
-              {{ confirmLabel() }}
-            </button>
-          </div>
-        </div>
-      </div>
-    }
-  `,
+  imports: [CommonModule, TwFocusTrapDirective],
+  templateUrl: './confirm-dialog.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'tw-native-confirm-dialog',
   },
 })
 export class TwNativeConfirmDialogComponent {
+  /** Unique ids so several dialogs on a page don't share aria targets. */
+  protected readonly titleId = `tw-confirm-dialog-title-${nextConfirmDialogId}`;
+  protected readonly messageId = `tw-confirm-dialog-message-${nextConfirmDialogId++}`;
+
   // Inputs
   public readonly open = input(false);
   public readonly title = input('Confirm');
@@ -113,22 +54,31 @@ export class TwNativeConfirmDialogComponent {
   public readonly destructive = input(false);
 
   // Outputs
-  public readonly confirm = output<void>();
-  public readonly cancel = output<void>();
+  public readonly confirm = output();
+  public readonly cancel = output();
   public readonly openChange = output<boolean>();
 
-  @HostListener('document:keydown.escape')
-  protected onEscape(): void {
-    if (this.open()) {
+  constructor() {
+    trackNativeEscapeLayer(this, this.open);
+  }
+
+  @HostListener('document:keydown.escape', ['$event'])
+  protected onEscape(event: Event): void {
+    if (this.open() && claimNativeEscape(this, event)) {
       this.onCancel();
     }
   }
 
-  @HostListener('document:keydown.enter')
-  protected onEnter(): void {
-    if (this.open()) {
-      this.onConfirm();
-    }
+  @HostListener('document:keydown.enter', ['$event'])
+  protected onEnter(event: Event): void {
+    if (!this.open()) return;
+
+    // Let focused controls (e.g. the Cancel button) handle Enter themselves;
+    // otherwise Enter on Cancel would also confirm.
+    const target = event.target as HTMLElement | null;
+    if (target?.closest?.('button, a, input, textarea, select')) return;
+
+    this.onConfirm();
   }
 
   // Computed styles
@@ -139,7 +89,14 @@ export class TwNativeConfirmDialogComponent {
       return `${base} bg-red-100 text-red-600 dark:bg-red-900/50 dark:text-red-400`;
     }
 
-    return `${base} bg-blue-100 text-blue-600 dark:bg-blue-900/50 dark:text-blue-400`;
+    const typeClasses: Record<AlertDialogType, string> = {
+      info: 'bg-blue-100 text-blue-600 dark:bg-blue-900/50 dark:text-blue-400',
+      success: 'bg-green-100 text-green-600 dark:bg-green-900/50 dark:text-green-400',
+      warning: 'bg-yellow-100 text-yellow-600 dark:bg-yellow-900/50 dark:text-yellow-400',
+      error: 'bg-red-100 text-red-600 dark:bg-red-900/50 dark:text-red-400',
+    };
+
+    return `${base} ${typeClasses[this.type()] ?? typeClasses.info}`;
   });
 
   protected readonly confirmButtonClasses = computed(() => {

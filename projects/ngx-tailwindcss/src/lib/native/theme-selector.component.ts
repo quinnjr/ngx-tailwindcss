@@ -1,4 +1,4 @@
-import { Component, input, output, signal, computed, effect, inject } from '@angular/core';
+import { Component, DestroyRef, effect, inject, input, output, signal } from '@angular/core';
 import { CommonModule, DOCUMENT } from '@angular/common';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
@@ -21,219 +21,11 @@ export interface ThemePreset {
   selector: 'tw-theme-selector',
   standalone: true,
   imports: [CommonModule],
-  template: `
-    <div class="space-y-6">
-      <!-- Theme Mode -->
-      <div>
-        <h3 class="text-sm font-medium text-slate-900 dark:text-slate-100 mb-3">Appearance</h3>
-        <div class="flex gap-3">
-          @for (mode of modes; track mode.value) {
-            <button
-              (click)="selectMode(mode.value)"
-              [class.ring-2]="currentMode() === mode.value"
-              [class.ring-blue-500]="currentMode() === mode.value"
-              class="flex-1 flex flex-col items-center gap-2 p-4 bg-slate-100 dark:bg-slate-800 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
-            >
-              <!-- Preview -->
-              <div
-                class="w-16 h-12 rounded-lg border-2 overflow-hidden"
-                [class.border-blue-500]="currentMode() === mode.value"
-                [class.border-slate-300]="currentMode() !== mode.value"
-                [class.dark:border-slate-600]="currentMode() !== mode.value"
-              >
-                @switch (mode.value) {
-                  @case ('light') {
-                    <div class="h-full bg-white flex flex-col">
-                      <div class="h-2 bg-slate-200"></div>
-                      <div class="flex-1 p-1 space-y-0.5">
-                        <div class="h-1 w-3/4 bg-slate-300 rounded"></div>
-                        <div class="h-1 w-1/2 bg-slate-200 rounded"></div>
-                      </div>
-                    </div>
-                  }
-                  @case ('dark') {
-                    <div class="h-full bg-slate-900 flex flex-col">
-                      <div class="h-2 bg-slate-800"></div>
-                      <div class="flex-1 p-1 space-y-0.5">
-                        <div class="h-1 w-3/4 bg-slate-700 rounded"></div>
-                        <div class="h-1 w-1/2 bg-slate-800 rounded"></div>
-                      </div>
-                    </div>
-                  }
-                  @case ('system') {
-                    <div class="h-full flex">
-                      <div class="w-1/2 bg-white flex flex-col">
-                        <div class="h-2 bg-slate-200"></div>
-                        <div class="flex-1 p-0.5 space-y-0.5">
-                          <div class="h-1 w-3/4 bg-slate-300 rounded"></div>
-                        </div>
-                      </div>
-                      <div class="w-1/2 bg-slate-900 flex flex-col">
-                        <div class="h-2 bg-slate-800"></div>
-                        <div class="flex-1 p-0.5 space-y-0.5">
-                          <div class="h-1 w-3/4 bg-slate-700 rounded"></div>
-                        </div>
-                      </div>
-                    </div>
-                  }
-                }
-              </div>
-              <span class="text-xs font-medium text-slate-700 dark:text-slate-300">{{
-                mode.label
-              }}</span>
-            </button>
-          }
-        </div>
-      </div>
-
-      <!-- Accent Color -->
-      <div>
-        <h3 class="text-sm font-medium text-slate-900 dark:text-slate-100 mb-3">Accent Color</h3>
-        <div class="flex flex-wrap gap-2">
-          @for (color of accentColors; track color.value) {
-            <button
-              (click)="selectAccentColor(color.value)"
-              [style.background-color]="color.value"
-              [class.ring-2]="currentAccentColor() === color.value"
-              [class.ring-offset-2]="currentAccentColor() === color.value"
-              class="w-8 h-8 rounded-full transition-transform hover:scale-110"
-              [title]="color.name"
-            >
-              @if (currentAccentColor() === color.value) {
-                <svg
-                  class="w-full h-full text-white"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                >
-                  <path
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    stroke-width="3"
-                    d="M5 13l4 4L19 7"
-                  />
-                </svg>
-              }
-            </button>
-          }
-          <!-- Custom Color -->
-          <label
-            class="w-8 h-8 rounded-full border-2 border-dashed border-slate-300 dark:border-slate-600 flex items-center justify-center cursor-pointer hover:border-slate-400 dark:hover:border-slate-500 transition-colors overflow-hidden"
-            title="Custom color"
-          >
-            <input
-              type="color"
-              [value]="currentAccentColor()"
-              (input)="selectAccentColor($any($event.target).value)"
-              class="w-12 h-12 -m-2 cursor-pointer"
-            />
-          </label>
-        </div>
-      </div>
-
-      <!-- Font Size -->
-      <div>
-        <h3 class="text-sm font-medium text-slate-900 dark:text-slate-100 mb-3">Font Size</h3>
-        <div class="flex items-center gap-4">
-          <span class="text-xs text-slate-500">A</span>
-          <input
-            type="range"
-            [min]="12"
-            [max]="20"
-            [step]="1"
-            [value]="fontSize()"
-            (input)="setFontSize($any($event.target).valueAsNumber)"
-            class="flex-1 h-2 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer"
-          />
-          <span class="text-lg text-slate-500">A</span>
-          <span class="w-12 text-sm text-slate-600 dark:text-slate-400 text-right"
-            >{{ fontSize() }}px</span
-          >
-        </div>
-      </div>
-
-      <!-- Theme Presets -->
-      @if (presets().length > 0) {
-        <div>
-          <h3 class="text-sm font-medium text-slate-900 dark:text-slate-100 mb-3">Theme Presets</h3>
-          <div class="grid grid-cols-2 gap-3">
-            @for (preset of presets(); track preset.id) {
-              <button
-                (click)="selectPreset(preset)"
-                [class.ring-2]="selectedPresetId() === preset.id"
-                [class.ring-blue-500]="selectedPresetId() === preset.id"
-                class="flex items-center gap-3 p-3 bg-slate-100 dark:bg-slate-800 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-left"
-              >
-                <!-- Color Preview -->
-                <div class="flex -space-x-1">
-                  <div
-                    class="w-5 h-5 rounded-full border-2 border-white dark:border-slate-800"
-                    [style.background-color]="preset.colors.primary"
-                  ></div>
-                  <div
-                    class="w-5 h-5 rounded-full border-2 border-white dark:border-slate-800"
-                    [style.background-color]="preset.colors.secondary"
-                  ></div>
-                  <div
-                    class="w-5 h-5 rounded-full border-2 border-white dark:border-slate-800"
-                    [style.background-color]="preset.colors.accent"
-                  ></div>
-                </div>
-                <span class="text-sm font-medium text-slate-700 dark:text-slate-300">{{
-                  preset.name
-                }}</span>
-              </button>
-            }
-          </div>
-        </div>
-      }
-
-      <!-- Accessibility Options -->
-      <div>
-        <h3 class="text-sm font-medium text-slate-900 dark:text-slate-100 mb-3">Accessibility</h3>
-        <div class="space-y-3">
-          <!-- High Contrast -->
-          <label class="flex items-center justify-between">
-            <span class="text-sm text-slate-700 dark:text-slate-300">High Contrast</span>
-            <button
-              (click)="toggleHighContrast()"
-              [class.bg-blue-600]="highContrast()"
-              [class.bg-slate-200]="!highContrast()"
-              [class.dark:bg-slate-700]="!highContrast()"
-              class="relative w-11 h-6 rounded-full transition-colors"
-            >
-              <span
-                [class.translate-x-5]="highContrast()"
-                [class.translate-x-0]="!highContrast()"
-                class="absolute left-0.5 top-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform"
-              ></span>
-            </button>
-          </label>
-
-          <!-- Reduced Motion -->
-          <label class="flex items-center justify-between">
-            <span class="text-sm text-slate-700 dark:text-slate-300">Reduce Motion</span>
-            <button
-              (click)="toggleReducedMotion()"
-              [class.bg-blue-600]="reducedMotion()"
-              [class.bg-slate-200]="!reducedMotion()"
-              [class.dark:bg-slate-700]="!reducedMotion()"
-              class="relative w-11 h-6 rounded-full transition-colors"
-            >
-              <span
-                [class.translate-x-5]="reducedMotion()"
-                [class.translate-x-0]="!reducedMotion()"
-                class="absolute left-0.5 top-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform"
-              ></span>
-            </button>
-          </label>
-        </div>
-      </div>
-    </div>
-  `,
+  templateUrl: './theme-selector.component.html',
 })
 export class TwThemeSelectorComponent {
   private readonly document = inject(DOCUMENT);
+  private readonly destroyRef = inject(DestroyRef);
 
   public readonly presets = input<ThemePreset[]>([]);
   public readonly defaultMode = input<ThemeMode>('system');
@@ -248,12 +40,13 @@ export class TwThemeSelectorComponent {
 
   public readonly currentMode = signal<ThemeMode>('system');
   public readonly currentAccentColor = signal('#3b82f6');
+  /** Displayed font size; only applied to the document once the user picks one. */
   public readonly fontSize = signal(14);
   public readonly selectedPresetId = signal<string | null>(null);
   public readonly highContrast = signal(false);
   public readonly reducedMotion = signal(false);
 
-  public readonly modes: { value: ThemeMode; label: string }[] = [
+  public readonly modes: Array<{ value: ThemeMode; label: string }> = [
     { value: 'light', label: 'Light' },
     { value: 'dark', label: 'Dark' },
     { value: 'system', label: 'System' },
@@ -272,7 +65,22 @@ export class TwThemeSelectorComponent {
     { name: 'Gray', value: '#6b7280' },
   ];
 
+  // Tracks the OS color scheme so 'system' mode follows OS theme changes
+  private readonly systemPrefersDark = signal(false);
+
   constructor() {
+    const mediaQuery = this.document.defaultView?.matchMedia?.('(prefers-color-scheme: dark)');
+    if (mediaQuery) {
+      this.systemPrefersDark.set(mediaQuery.matches);
+      const onChange = (event: MediaQueryListEvent) => {
+        this.systemPrefersDark.set(event.matches);
+      };
+      mediaQuery.addEventListener('change', onChange);
+      this.destroyRef.onDestroy(() => {
+        mediaQuery.removeEventListener('change', onChange);
+      });
+    }
+
     effect(() => {
       this.currentMode.set(this.defaultMode());
     });
@@ -284,21 +92,13 @@ export class TwThemeSelectorComponent {
     // Apply theme mode to document
     effect(() => {
       const mode = this.currentMode();
-      const isDark =
-        mode === 'dark' ||
-        (mode === 'system' &&
-          this.document.defaultView?.matchMedia('(prefers-color-scheme: dark)').matches);
+      const isDark = mode === 'dark' || (mode === 'system' && this.systemPrefersDark());
 
       if (isDark) {
         this.document.documentElement.classList.add('dark');
       } else {
         this.document.documentElement.classList.remove('dark');
       }
-    });
-
-    // Apply font size
-    effect(() => {
-      this.document.documentElement.style.fontSize = `${this.fontSize()}px`;
     });
 
     // Apply accent color as CSS variable
@@ -321,7 +121,11 @@ export class TwThemeSelectorComponent {
   }
 
   public setFontSize(size: number): void {
+    if (!Number.isFinite(size)) return;
     this.fontSize.set(size);
+    // Only touch the root font size on an explicit choice: applying it on
+    // mount would rescale every rem in the host app just by rendering this.
+    this.document.documentElement.style.fontSize = `${size}px`;
     this.fontSizeChanged.emit(size);
   }
 

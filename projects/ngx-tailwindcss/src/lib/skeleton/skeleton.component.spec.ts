@@ -3,11 +3,11 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
-  TwSkeletonComponent,
-  TwSkeletonTextComponent,
-  TwSkeletonCardComponent,
-  TwSkeletonTableComponent,
   SkeletonVariant,
+  TwSkeletonCardComponent,
+  TwSkeletonComponent,
+  TwSkeletonTableComponent,
+  TwSkeletonTextComponent,
 } from './skeleton.component';
 
 @Component({
@@ -179,6 +179,11 @@ describe('TwSkeletonComponent', () => {
   it('should have proper background color', () => {
     const inner = skeletonEl.querySelector('div');
     expect(inner?.className).toContain('bg-slate-200');
+  });
+
+  it('should hide the placeholder from assistive technology', () => {
+    const inner = skeletonEl.querySelector('div');
+    expect(inner?.getAttribute('aria-hidden')).toBe('true');
   });
 });
 

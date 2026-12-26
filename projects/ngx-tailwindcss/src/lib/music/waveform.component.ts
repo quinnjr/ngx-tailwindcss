@@ -3,19 +3,24 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
-  DestroyRef,
   effect,
   ElementRef,
   inject,
+  Injector,
   input,
+  NgZone,
   OnChanges,
+  OnDestroy,
   output,
+  PLATFORM_ID,
   signal,
   SimpleChanges,
   viewChild,
 } from '@angular/core';
-import { CommonModule } from '@angular/common';
+import { CommonModule, isPlatformBrowser } from '@angular/common';
 import { TwClassService } from '../core/tw-class.service';
+import { prepareHiDpiCanvas, watchDevicePixelRatio } from './canvas-hidpi';
+import { retainFocusAfterAction } from './focus-retain';
 
 export type WaveformVariant = 'bars' | 'line' | 'mirror' | 'gradient';
 export type WaveformColorScheme = 'blue' | 'green' | 'purple' | 'orange' | 'mono';
@@ -97,10 +102,13 @@ const COLOR_SCHEMES: Record<WaveformColorScheme, WaveformColors> = {
     class: 'inline-block',
   },
 })
-export class TwWaveformComponent implements AfterViewInit, OnChanges {
+export class TwWaveformComponent implements AfterViewInit, OnChanges, OnDestroy {
   private readonly twClass = inject(TwClassService);
-  private readonly destroyRef = inject(DestroyRef);
+  private readonly zone = inject(NgZone);
+  private readonly platformId = inject(PLATFORM_ID);
+  private readonly injector = inject(Injector);
   private readonly canvas = viewChild<ElementRef<HTMLCanvasElement>>('waveformCanvas');
+  private stopDprWatch: (() => void) | null = null;
 
   // Data inputs
   readonly audioBuffer = input<AudioBuffer | null>(null);
@@ -110,8 +118,10 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
   // Real-time mode inputs
   readonly mode = input<WaveformMode>('static'); // 'static' or 'realtime'
   readonly analyserNode = input<AnalyserNode | null>(null); // For real-time mode
-  readonly fftSize = input(2048); // FFT size for real-time analysis
-  readonly smoothing = input(0.8); // Smoothing factor for real-time
+  /** FFT size for real-time analysis. When omitted, the analyser node's existing fftSize is used untouched. */
+  readonly fftSize = input<number | undefined>(undefined);
+  /** Smoothing factor for real-time analysis. When omitted, the analyser node's existing smoothing is used untouched. */
+  readonly smoothing = input<number | undefined>(undefined);
   readonly showTriggerLine = input(false); // Show center trigger line in realtime mode
   readonly gain = input(1); // Amplitude gain for realtime mode
 
@@ -176,6 +186,8 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
   private ctx: CanvasRenderingContext2D | null = null;
   private peakData: number[] = [];
   private animationFrame: number | null = null;
+  private panDragController: AbortController | null = null;
+  private peakProcessToken = 0;
 
   // Real-time mode data
   private timeDomainData: Uint8Array<ArrayBuffer> | null = null;
@@ -203,12 +215,20 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
   }
 
   ngOnChanges(changes: SimpleChanges): void {
-    if (changes['audioBuffer'] || changes['peaks']) {
-      if (this.mode() === 'static') {
-        this.processPeaks();
-      }
+    if ((changes['audioBuffer'] || changes['peaks']) && this.mode() === 'static') {
+      this.processPeaks();
     }
-    if (changes['width'] || changes['height'] || changes['variant'] || changes['colorScheme']) {
+    if (
+      changes['width'] ||
+      changes['height'] ||
+      changes['size'] ||
+      changes['barWidth'] ||
+      changes['barGap'] ||
+      changes['barRadius'] ||
+      changes['variant'] ||
+      changes['colorScheme']
+    ) {
+      // Resizing the canvas clears it, so every geometry input needs a redraw
       this.draw();
     }
     if (changes['mode']) {
@@ -222,6 +242,19 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
     if (changes['analyserNode'] && this.mode() === 'realtime') {
       this.setupRealTimeMode();
     }
+  }
+
+  ngOnDestroy(): void {
+    this.stopDprWatch?.();
+    this.stopDprWatch = null;
+    this.stopRealTimeMode();
+    if (this.animationFrame !== null) {
+      cancelAnimationFrame(this.animationFrame);
+      this.animationFrame = null;
+    }
+    this.panDragController?.abort();
+    this.panDragController = null;
+    this.peakProcessToken++;
   }
 
   // Computed values - Size-aware dimensions
@@ -297,8 +330,9 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
   });
 
   protected readonly scrollbarPosition = computed(() => {
-    // Position of scrollbar thumb
-    return this.panPosition() * (100 - this.scrollbarWidth());
+    // Left edge of the thumb (%): panPosition is already the visible window's
+    // left edge as a fraction of the whole waveform
+    return this.panPosition() * 100;
   });
 
   protected readonly containerClasses = computed(() => {
@@ -309,32 +343,54 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
   });
 
   protected readonly canvasClasses = computed(() => {
-    return this.twClass.merge('block', this.seekable() ? 'cursor-pointer' : '');
+    // Seekable canvas is a focusable slider: the UA focus ring is drawn outside
+    // it and clipped by the overflow-hidden container, so draw one inside
+    return this.twClass.merge(
+      'block',
+      this.seekable()
+        ? 'cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-400'
+        : ''
+    );
   });
 
   protected readonly colors = computed(() => COLOR_SCHEMES[this.colorScheme()]);
 
   // Canvas initialization
   private initCanvas(): void {
+    // No canvas rendering during SSR (getContext / rAF are unavailable); with
+    // no context every draw path is a no-op
+    if (!isPlatformBrowser(this.platformId)) return;
+
     const canvasEl = this.canvas()?.nativeElement;
     if (!canvasEl) return;
 
     this.ctx = canvasEl.getContext('2d');
     this.draw();
+
+    // A static waveform is only drawn on changes: redraw it at the new
+    // resolution after browser zoom or a move to a different-density screen
+    // (the realtime loop re-sizes the backing store every frame anyway)
+    this.stopDprWatch ??= watchDevicePixelRatio(() => {
+      this.draw();
+    });
   }
 
   // Process audio data into peaks
   private processPeaks(): void {
     const buffer = this.audioBuffer();
     const inputPeaks = this.peaks();
+    const token = ++this.peakProcessToken;
 
     if (inputPeaks.length > 0) {
+      // A superseded chunked scan must not leave the loading overlay up
+      this.loading.set(false);
       this.peakData = inputPeaks;
       this.draw();
       return;
     }
 
     if (!buffer) {
+      this.loading.set(false);
       this.peakData = [];
       this.draw();
       return;
@@ -345,50 +401,110 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
 
     try {
       const channelData = buffer.getChannelData(0);
-      const sampleRate = buffer.sampleRate;
-      const samplesPerPixel = Math.floor(channelData.length / this.effectiveWidth());
+      const width = this.effectiveWidth();
+      // At least one sample per pixel so very short buffers still produce peaks
+      const samplesPerPixel = Math.max(1, Math.floor(channelData.length / width));
 
-      this.peakData = [];
-
-      for (let i = 0; i < this.effectiveWidth(); i++) {
-        const start = i * samplesPerPixel;
-        const end = start + samplesPerPixel;
-        let max = 0;
-
-        for (let j = start; j < end && j < channelData.length; j++) {
-          const abs = Math.abs(channelData[j]);
-          if (abs > max) max = abs;
-        }
-
-        this.peakData.push(max);
+      // Small buffers: scan synchronously
+      if (channelData.length <= 262_144) {
+        this.peakData = this.scanPeakRange(channelData, samplesPerPixel, 0, width);
+        this.loading.set(false);
+        this.draw();
+        return;
       }
 
-      this.loading.set(false);
-      this.draw();
+      // Large buffers: chunk the scan across macrotasks so the loading state can render
+      void this.processPeaksChunked(channelData, samplesPerPixel, width, token);
     } catch {
       this.loading.set(false);
       this.error.set('Failed to process audio data');
     }
   }
 
+  private async processPeaksChunked(
+    channelData: Float32Array,
+    samplesPerPixel: number,
+    width: number,
+    token: number
+  ): Promise<void> {
+    try {
+      const peaks: number[] = [];
+      const pixelsPerChunk = Math.max(1, Math.floor(262_144 / Math.max(1, samplesPerPixel)));
+
+      for (let start = 0; start < width; start += pixelsPerChunk) {
+        const end = Math.min(width, start + pixelsPerChunk);
+        peaks.push(...this.scanPeakRange(channelData, samplesPerPixel, start, end));
+
+        // Yield to the browser between chunks; bail if inputs changed or destroyed
+        await new Promise<void>(resolve => {
+          setTimeout(resolve, 0);
+        });
+        if (token !== this.peakProcessToken) return;
+      }
+
+      this.peakData = peaks;
+      this.loading.set(false);
+      this.draw();
+    } catch {
+      if (token !== this.peakProcessToken) return;
+      this.loading.set(false);
+      this.error.set('Failed to process audio data');
+    }
+  }
+
+  private scanPeakRange(
+    channelData: Float32Array,
+    samplesPerPixel: number,
+    startPixel: number,
+    endPixel: number
+  ): number[] {
+    const peaks: number[] = [];
+    for (let i = startPixel; i < endPixel; i++) {
+      const start = i * samplesPerPixel;
+      const end = start + samplesPerPixel;
+      let max = 0;
+
+      for (let j = start; j < end && j < channelData.length; j++) {
+        const abs = Math.abs(channelData[j]);
+        if (abs > max) max = abs;
+      }
+
+      peaks.push(max);
+    }
+    return peaks;
+  }
+
   // Real-time mode setup
   private setupRealTimeMode(): void {
+    // Ensure any previous loop is stopped before (re)starting
+    this.stopRealTimeMode();
+
     const analyser = this.analyserNode();
     if (!analyser) {
       this.drawEmpty();
       return;
     }
 
-    // Configure analyser
-    analyser.fftSize = this.fftSize();
-    analyser.smoothingTimeConstant = this.smoothing();
+    // Only configure the analyser when the corresponding input was explicitly
+    // provided; otherwise adapt to the node's existing configuration so a
+    // shared node is not mutated behind the caller's back.
+    const fft = this.fftSize();
+    if (fft !== undefined) {
+      analyser.fftSize = fft;
+    }
+    const smoothing = this.smoothing();
+    if (smoothing !== undefined) {
+      analyser.smoothingTimeConstant = smoothing;
+    }
 
-    // Create data buffer
-    this.timeDomainData = new Uint8Array(analyser.fftSize) as Uint8Array<ArrayBuffer>;
+    // Create data buffer sized to the node's (possibly pre-existing) fftSize
+    this.timeDomainData = new Uint8Array(analyser.fftSize);
 
-    // Start real-time loop
+    // Start real-time loop outside the zone; drawing never touches template state
     this.isRealTimeRunning = true;
-    this.drawRealTime();
+    this.zone.runOutsideAngular(() => {
+      this.drawRealTime();
+    });
   }
 
   private stopRealTimeMode(): void {
@@ -404,31 +520,40 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
 
     const analyser = this.analyserNode();
     if (!analyser || !this.timeDomainData) {
-      this.animationFrame = requestAnimationFrame(() => this.drawRealTime());
+      this.animationFrame = requestAnimationFrame(() => {
+        this.drawRealTime();
+      });
       return;
     }
 
     // Get time domain data
     analyser.getByteTimeDomainData(this.timeDomainData);
 
+    this.prepareCanvas();
     const variant = this.variant();
     switch (variant) {
-      case 'bars':
+      case 'bars': {
         this.drawRealTimeBars();
         break;
-      case 'line':
+      }
+      case 'line': {
         this.drawRealTimeLine();
         break;
-      case 'mirror':
+      }
+      case 'mirror': {
         this.drawRealTimeMirror();
         break;
-      case 'gradient':
+      }
+      case 'gradient': {
         this.drawRealTimeGradient();
         break;
+      }
     }
 
     // Continue animation loop
-    this.animationFrame = requestAnimationFrame(() => this.drawRealTime());
+    this.animationFrame = requestAnimationFrame(() => {
+      this.drawRealTime();
+    });
   }
 
   private drawRealTimeLine(): void {
@@ -466,8 +591,9 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
 
     for (let i = 0; i < bufferLength; i++) {
       // Convert byte (0-255) to normalized (-1 to 1)
-      const v = (this.timeDomainData[i] / 128.0 - 1) * gainValue;
-      const y = (v * h) / 2 + h / 2;
+      const v = (this.timeDomainData[i] / 128 - 1) * gainValue;
+      // Canvas y grows downward: positive samples must plot above the centre
+      const y = h / 2 - (v * h) / 2;
 
       if (i === 0) {
         this.ctx.moveTo(x, y);
@@ -508,7 +634,7 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
       for (let j = 0; j < samplesPerBar; j++) {
         const idx = i * samplesPerBar + j;
         if (idx < bufferLength) {
-          const v = Math.abs(this.timeDomainData[idx] / 128.0 - 1);
+          const v = Math.abs(this.timeDomainData[idx] / 128 - 1);
           if (v > maxAmp) maxAmp = v;
         }
       }
@@ -544,7 +670,7 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
     // Top half
     let x = 0;
     for (let i = 0; i < bufferLength; i++) {
-      const v = Math.abs(this.timeDomainData[i] / 128.0 - 1) * gainValue;
+      const v = Math.abs(this.timeDomainData[i] / 128 - 1) * gainValue;
       const y = centerY - v * (h / 2 - 2);
 
       if (i === 0) {
@@ -557,7 +683,7 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
 
     // Bottom half (mirror)
     for (let i = bufferLength - 1; i >= 0; i--) {
-      const v = Math.abs(this.timeDomainData[i] / 128.0 - 1) * gainValue;
+      const v = Math.abs(this.timeDomainData[i] / 128 - 1) * gainValue;
       const xPos = (i / bufferLength) * w;
       const y = centerY + v * (h / 2 - 2);
       this.ctx.lineTo(xPos, y);
@@ -596,7 +722,7 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
     // Top path
     let x = 0;
     for (let i = 0; i < bufferLength; i++) {
-      const v = Math.abs(this.timeDomainData[i] / 128.0 - 1) * gainValue;
+      const v = Math.abs(this.timeDomainData[i] / 128 - 1) * gainValue;
       const y = centerY - v * (h / 2 - 2);
       this.ctx.lineTo(x, y);
       x += sliceWidth;
@@ -606,7 +732,7 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
 
     // Bottom path (mirror)
     for (let i = bufferLength - 1; i >= 0; i--) {
-      const v = Math.abs(this.timeDomainData[i] / 128.0 - 1) * gainValue;
+      const v = Math.abs(this.timeDomainData[i] / 128 - 1) * gainValue;
       const xPos = (i / bufferLength) * w;
       const y = centerY + v * (h / 2 - 2);
       this.ctx.lineTo(xPos, y);
@@ -622,41 +748,58 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
     // In realtime mode, drawing is handled by drawRealTime loop
     if (this.mode() === 'realtime') return;
 
+    // A pending frame from earlier data must not paint over the empty state
+    if (this.animationFrame) {
+      cancelAnimationFrame(this.animationFrame);
+      this.animationFrame = null;
+    }
+
     if (!this.ctx || this.peakData.length === 0) {
       this.drawEmpty();
       return;
     }
 
-    if (this.animationFrame) {
-      cancelAnimationFrame(this.animationFrame);
-    }
-
-    this.animationFrame = requestAnimationFrame(() => {
-      const variant = this.variant();
-      switch (variant) {
-        case 'bars': {
-          this.drawBars();
-          break;
+    this.zone.runOutsideAngular(() => {
+      this.animationFrame = requestAnimationFrame(() => {
+        this.animationFrame = null;
+        this.prepareCanvas();
+        const variant = this.variant();
+        switch (variant) {
+          case 'bars': {
+            this.drawBars();
+            break;
+          }
+          case 'line': {
+            this.drawLine();
+            break;
+          }
+          case 'mirror': {
+            this.drawMirror();
+            break;
+          }
+          case 'gradient': {
+            this.drawGradient();
+            break;
+          }
         }
-        case 'line': {
-          this.drawLine();
-          break;
-        }
-        case 'mirror': {
-          this.drawMirror();
-          break;
-        }
-        case 'gradient': {
-          this.drawGradient();
-          break;
-        }
-      }
+      });
     });
+  }
+
+  /**
+   * Size the canvas backing store for the device pixel ratio and scale the
+   * context, so every draw method works in CSS pixels (effectiveWidth/Height).
+   */
+  private prepareCanvas(): void {
+    const canvasEl = this.canvas()?.nativeElement;
+    if (!canvasEl || !this.ctx) return;
+    prepareHiDpiCanvas(canvasEl, this.ctx, this.effectiveWidth(), this.effectiveHeight());
   }
 
   private drawEmpty(): void {
     if (!this.ctx) return;
 
+    this.prepareCanvas();
     const colors = this.colors();
     this.ctx.fillStyle = colors.background;
     this.ctx.fillRect(0, 0, this.effectiveWidth(), this.effectiveHeight());
@@ -759,10 +902,12 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
 
     // Draw progress overlay (convert progress to view coordinates)
     const progressInView = (progress - viewStart) / viewWidth;
-    if (progressInView > 0 && progressInView < 1) {
+    // Progress past the visible window (zoomed, or at the very end) colours
+    // the whole view as played, like the bars variant
+    if (progressInView > 0) {
       this.ctx.save();
       this.ctx.beginPath();
-      this.ctx.rect(0, 0, progressInView * w, h);
+      this.ctx.rect(0, 0, Math.min(1, progressInView) * w, h);
       this.ctx.clip();
 
       this.ctx.beginPath();
@@ -831,10 +976,12 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
 
     // Progress fill
     const progressInView = (progress - viewStart) / viewWidth;
-    if (progressInView > 0 && progressInView < 1) {
+    // Progress past the visible window (zoomed, or at the very end) colours
+    // the whole view as played, like the bars variant
+    if (progressInView > 0) {
       this.ctx.save();
       this.ctx.beginPath();
-      this.ctx.rect(0, 0, progressInView * w, h);
+      this.ctx.rect(0, 0, Math.min(1, progressInView) * w, h);
       this.ctx.clip();
 
       this.ctx.beginPath();
@@ -939,6 +1086,54 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
     this.seek.emit(position);
   }
 
+  /** Keyboard seeking for the focusable (seekable) canvas */
+  onCanvasKeydown(event: KeyboardEvent): void {
+    if (!this.seekable()) return;
+
+    const current = Math.max(0, Math.min(1, this.progress()));
+    const step = event.shiftKey ? 0.1 : 0.01;
+    let next: number;
+    switch (event.key) {
+      case 'ArrowRight':
+      case 'ArrowUp': {
+        next = current + step;
+        break;
+      }
+      case 'ArrowLeft':
+      case 'ArrowDown': {
+        next = current - step;
+        break;
+      }
+      case 'PageUp': {
+        next = current + 0.1;
+        break;
+      }
+      case 'PageDown': {
+        next = current - 0.1;
+        break;
+      }
+      case 'Home': {
+        next = 0;
+        break;
+      }
+      case 'End': {
+        next = 1;
+        break;
+      }
+      default: {
+        return;
+      }
+    }
+    event.preventDefault();
+    const target = Math.max(0, Math.min(1, next));
+    // Panning a zoomed view is otherwise pointer-only (wheel, shift/middle
+    // drag, scrollbar click), so bring the keyboard seek target into view
+    if (this.zoomLevel() > 1) {
+      this.panToPosition(target);
+    }
+    this.seek.emit(target);
+  }
+
   onMouseDown(event: MouseEvent): void {
     if (this.selectable()) {
       this.isDragging.set(true);
@@ -1033,6 +1228,12 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
     this.draw();
   }
 
+  // Zoom out/in disable themselves at the zoom limits and Reset zoom removes
+  // itself once back at 100%: keep keyboard focus in the zoom controls
+  protected keepFocus(event: Event): void {
+    retainFocusAfterAction(event, this.injector);
+  }
+
   resetZoom(): void {
     this.zoomLevel.set(1);
     this.panPosition.set(0);
@@ -1043,12 +1244,18 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
   }
 
   zoomToRegion(start: number, end: number): void {
-    const regionWidth = end - start;
-    const newZoom = Math.min(this.maxZoom(), 1 / regionWidth);
+    const lo = Math.max(0, Math.min(start, end));
+    const hi = Math.min(1, Math.max(start, end));
+    const regionWidth = hi - lo;
+    if (regionWidth <= 0) return;
+    const newZoom = Math.max(this.minZoom(), Math.min(this.maxZoom(), 1 / regionWidth));
+    // Center the region and keep the visible window inside 0..1
+    const visibleWidth = 1 / newZoom;
+    const newPan = Math.max(0, Math.min(1 - visibleWidth, lo + regionWidth / 2 - visibleWidth / 2));
     this.zoomLevel.set(newZoom);
-    this.panPosition.set(start);
+    this.panPosition.set(newPan);
     this.zoomChange.emit(newZoom);
-    this.panChange.emit(start);
+    this.panChange.emit(newPan);
     this.emitViewRange();
     this.draw();
   }
@@ -1122,7 +1329,7 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
 
     // Only pan with middle mouse button or when holding shift
     const isMouseEvent = 'button' in event;
-    if (isMouseEvent && (event as MouseEvent).button !== 1 && !event.shiftKey) return;
+    if (isMouseEvent && event.button !== 1 && !event.shiftKey) return;
 
     event.preventDefault();
     this.isPanning.set(true);
@@ -1145,16 +1352,17 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
 
     const onEnd = () => {
       this.isPanning.set(false);
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup', onEnd);
-      document.removeEventListener('touchmove', onMove);
-      document.removeEventListener('touchend', onEnd);
+      this.panDragController?.abort();
+      this.panDragController = null;
     };
 
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onEnd);
-    document.addEventListener('touchmove', onMove);
-    document.addEventListener('touchend', onEnd);
+    this.panDragController?.abort();
+    this.panDragController = new AbortController();
+    const { signal: abortSignal } = this.panDragController;
+    document.addEventListener('mousemove', onMove, { signal: abortSignal });
+    document.addEventListener('mouseup', onEnd, { signal: abortSignal });
+    document.addEventListener('touchmove', onMove, { signal: abortSignal });
+    document.addEventListener('touchend', onEnd, { signal: abortSignal });
   }
 
   // Touch pinch zoom
@@ -1198,7 +1406,7 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
   private getPinchDistance(event: TouchEvent): number {
     const dx = event.touches[0].clientX - event.touches[1].clientX;
     const dy = event.touches[0].clientY - event.touches[1].clientY;
-    return Math.sqrt(dx * dx + dy * dy);
+    return Math.hypot(dx, dy);
   }
 
   // Scrollbar drag handler
@@ -1210,10 +1418,10 @@ export class TwWaveformComponent implements AfterViewInit, OnChanges {
     const scrollbarEl = event.currentTarget as HTMLElement;
     const rect = scrollbarEl.getBoundingClientRect();
     const thumbWidth = this.scrollbarWidth() / 100;
-    const availableWidth = 1 - thumbWidth;
 
+    // Centre the thumb (the visible window) on the clicked point
     const relativeX = (event.clientX - rect.left) / rect.width;
-    const newPan = (relativeX - thumbWidth / 2) / (1 - thumbWidth);
+    const newPan = relativeX - thumbWidth / 2;
 
     this.setPan(Math.max(0, Math.min(1 - 1 / this.zoomLevel(), newPan)));
   }

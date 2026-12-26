@@ -1,11 +1,16 @@
 /**
  * Utility for truly dynamic imports that bundlers cannot statically analyze.
- * This prevents build errors when optional peer dependencies (Tauri/Electron) are not installed.
+ * This prevents build errors when optional peer dependencies (Tauri/Electron)
+ * are not installed.
+ *
+ * A variable module specifier (plus the `@vite-ignore`/`webpackIgnore` hints)
+ * keeps bundlers from resolving these modules at build time. A direct dynamic
+ * `import()` is used instead of `new Function('return import(...)')` because
+ * the Function constructor requires 'unsafe-eval', which the default
+ * Tauri/Electron Content Security Policies forbid (it throws synchronously
+ * there). Failures surface as a rejected promise for callers to catch.
  */
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function dynamicImport(modulePath: string): Promise<any> {
-  // Use Function constructor to hide the import from static analysis
-  // This prevents bundlers from trying to resolve these modules at build time
-  return new Function('modulePath', 'return import(modulePath)')(modulePath);
+  return import(/* @vite-ignore */ /* webpackIgnore: true */ modulePath);
 }

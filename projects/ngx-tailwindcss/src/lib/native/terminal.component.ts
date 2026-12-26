@@ -1,13 +1,14 @@
 import {
-  Component,
+  AfterViewChecked,
   ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  ElementRef,
   input,
   output,
   signal,
-  computed,
-  ElementRef,
   ViewChild,
-  AfterViewChecked,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -15,7 +16,8 @@ import { TerminalLine, TerminalVariant } from './native.types';
 
 /**
  * Terminal / Console output component
- * Displays command output with ANSI color support
+ * Displays command output; strips ANSI escape codes for safe display, with
+ * line colors derived from each line's type
  *
  * @example
  * ```html
@@ -26,101 +28,7 @@ import { TerminalLine, TerminalVariant } from './native.types';
   selector: 'tw-terminal',
   standalone: true,
   imports: [CommonModule, FormsModule],
-  template: `
-    <div [class]="containerClasses()">
-      <!-- Header -->
-      @if (showHeader()) {
-        <div
-          class="flex items-center justify-between px-4 py-2 bg-gray-800 border-b border-gray-700"
-        >
-          <span class="text-sm text-gray-400">{{ title() }}</span>
-          <div class="flex items-center gap-2">
-            @if (showClearButton()) {
-              <button
-                type="button"
-                class="p-1 rounded hover:bg-gray-700 text-gray-400 hover:text-gray-200"
-                [attr.aria-label]="'Clear terminal'"
-                (click)="clear.emit()"
-              >
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    stroke-width="2"
-                    d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
-                  />
-                </svg>
-              </button>
-            }
-            @if (showCopyButton()) {
-              <button
-                type="button"
-                class="p-1 rounded hover:bg-gray-700 text-gray-400 hover:text-gray-200"
-                [attr.aria-label]="'Copy output'"
-                (click)="copyOutput()"
-              >
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    stroke-width="2"
-                    d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3"
-                  />
-                </svg>
-              </button>
-            }
-          </div>
-        </div>
-      }
-
-      <!-- Output area -->
-      <div class="flex-1 overflow-y-auto p-4 font-mono text-sm leading-relaxed" #outputArea>
-        @for (line of lines(); track line.id) {
-          <div class="whitespace-pre-wrap break-all" [class]="getLineClasses(line)">
-            @if (showTimestamps() && line.timestamp) {
-              <span class="text-gray-600 mr-2">[{{ formatTimestamp(line.timestamp) }}]</span>
-            }
-            @if (line.type === 'input') {
-              <span class="text-green-400">{{ prompt() }}</span>
-            }
-            <span>{{ stripAnsi(line.content) }}</span>
-          </div>
-        }
-
-        <!-- Cursor/loading indicator -->
-        @if (showCursor()) {
-          <div class="flex items-center">
-            @if (isProcessing()) {
-              <span class="text-yellow-400 animate-pulse">Processing...</span>
-            } @else {
-              <span class="text-green-400">{{ prompt() }}</span>
-              <span class="w-2 h-4 bg-gray-300 animate-pulse ml-0.5"></span>
-            }
-          </div>
-        }
-      </div>
-
-      <!-- Input area -->
-      @if (showInput()) {
-        <div
-          class="flex items-center gap-2 px-4 py-2 border-t border-gray-700 bg-gray-800 rounded-b-lg"
-        >
-          <span class="text-green-400 font-mono">{{ prompt() }}</span>
-          <input
-            type="text"
-            class="flex-1 bg-transparent border-none outline-none font-mono text-sm text-gray-100 placeholder-gray-500"
-            [placeholder]="inputPlaceholder()"
-            [(ngModel)]="currentInput"
-            (keydown.enter)="submitCommand()"
-            (keydown.arrowup)="navigateHistory(-1)"
-            (keydown.arrowdown)="navigateHistory(1)"
-            [disabled]="isProcessing()"
-            #commandInput
-          />
-        </div>
-      }
-    </div>
-  `,
+  templateUrl: './terminal.component.html',
   styles: [
     `
       :host {
@@ -134,7 +42,7 @@ import { TerminalLine, TerminalVariant } from './native.types';
   },
 })
 export class TwTerminalComponent implements AfterViewChecked {
-  @ViewChild('outputArea') private outputArea!: ElementRef<HTMLDivElement>;
+  @ViewChild('outputArea') private readonly outputArea!: ElementRef<HTMLDivElement>;
 
   // Inputs
   public readonly lines = input<TerminalLine[]>([]);
@@ -153,7 +61,7 @@ export class TwTerminalComponent implements AfterViewChecked {
 
   // Outputs
   public readonly command = output<string>();
-  public readonly clear = output<void>();
+  public readonly clear = output();
   public readonly copy = output<string>();
 
   // State
@@ -163,6 +71,21 @@ export class TwTerminalComponent implements AfterViewChecked {
   protected readonly historyIndex = signal(-1);
 
   private shouldScroll = false;
+
+  // Computed - cap the rendered output at the last maxLines() lines
+  protected readonly displayedLines = computed(() => {
+    const lines = this.lines();
+    const max = this.maxLines();
+    return lines.length > max ? lines.slice(-max) : lines;
+  });
+
+  constructor() {
+    // Scroll to the newest output whenever lines are added
+    effect(() => {
+      this.displayedLines();
+      this.shouldScroll = true;
+    });
+  }
 
   public ngAfterViewChecked(): void {
     if (this.shouldScroll && this.autoScroll() && this.outputArea?.nativeElement) {
@@ -174,7 +97,7 @@ export class TwTerminalComponent implements AfterViewChecked {
   // Computed classes
   protected readonly containerClasses = computed(() => {
     const variant = this.variant();
-    const base = 'flex flex-col h-full overflow-hidden rounded-lg';
+    const base = 'flex flex-col h-full overflow-hidden';
 
     const variantClasses: Record<TerminalVariant, string> = {
       default: 'bg-gray-900 text-gray-100',
@@ -186,17 +109,46 @@ export class TwTerminalComponent implements AfterViewChecked {
     return `${base} ${variantClasses[variant]}`;
   });
 
-  protected getLineClasses(line: TerminalLine): string {
-    const typeClasses: Record<TerminalLine['type'], string> = {
-      input: 'text-gray-100',
-      output: 'text-gray-300',
-      error: 'text-red-400',
-      info: 'text-blue-400',
-      success: 'text-green-400',
-      warning: 'text-yellow-400',
-    };
+  // Prompt, status and timestamp colours inside the output area, which is
+  // white in the light variant and near-black otherwise
+  protected readonly outputAccents = computed(() =>
+    this.variant() === 'light'
+      ? {
+          prompt: 'text-green-700',
+          processing: 'text-yellow-800',
+          timestamp: 'text-gray-500',
+          cursor: 'bg-gray-700',
+        }
+      : {
+          prompt: 'text-green-400',
+          processing: 'text-yellow-400',
+          timestamp: 'text-gray-400',
+          cursor: 'bg-gray-300',
+        }
+  );
 
-    return typeClasses[line.type] || 'text-gray-300';
+  protected getLineClasses(line: TerminalLine): string {
+    // The light variant renders on a white background, so it needs dark text
+    const typeClasses: Record<TerminalLine['type'], string> =
+      this.variant() === 'light'
+        ? {
+            input: 'text-gray-900',
+            output: 'text-gray-700',
+            error: 'text-red-700',
+            info: 'text-blue-700',
+            success: 'text-green-700',
+            warning: 'text-yellow-800',
+          }
+        : {
+            input: 'text-gray-100',
+            output: 'text-gray-300',
+            error: 'text-red-400',
+            info: 'text-blue-400',
+            success: 'text-green-400',
+            warning: 'text-yellow-400',
+          };
+
+    return typeClasses[line.type] || typeClasses.output;
   }
 
   protected formatTimestamp(date: Date): string {
@@ -211,10 +163,13 @@ export class TwTerminalComponent implements AfterViewChecked {
   protected stripAnsi(text: string): string {
     // Strip ANSI color codes from text
     // eslint-disable-next-line no-control-regex
-    return text.replace(/\x1b\[[0-9;]*m/g, '');
+    return text.replaceAll(/\x1B\[[0-9;]*m/g, '');
   }
 
   protected submitCommand(): void {
+    // While processing the input is read-only (not disabled, which would drop
+    // keyboard focus every command); it must not submit or change either
+    if (this.isProcessing()) return;
     const cmd = this.currentInput().trim();
     if (!cmd) return;
 
@@ -228,9 +183,15 @@ export class TwTerminalComponent implements AfterViewChecked {
     this.shouldScroll = true;
   }
 
-  protected navigateHistory(direction: number): void {
+  /**
+   * Walk the command history. `direction` 1 = older (ArrowUp), -1 = newer
+   * (ArrowDown); index -1 is the empty prompt, 0 the most recent command.
+   */
+  protected navigateHistory(direction: number, event?: Event): void {
     const history = this.commandHistory();
-    if (history.length === 0) return;
+    if (history.length === 0 || this.isProcessing()) return;
+    // Keep the caret from jumping to the start of the input on ArrowUp
+    event?.preventDefault();
 
     let newIndex = this.historyIndex() + direction;
 
@@ -254,8 +215,8 @@ export class TwTerminalComponent implements AfterViewChecked {
     try {
       await navigator.clipboard.writeText(text);
       this.copy.emit(text);
-    } catch (err) {
-      console.error('Failed to copy:', err);
+    } catch (error) {
+      console.error('Failed to copy:', error);
     }
   }
 

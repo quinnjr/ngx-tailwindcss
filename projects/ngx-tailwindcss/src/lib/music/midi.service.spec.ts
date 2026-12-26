@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
-import { beforeEach, describe, expect, it, vi, afterEach } from 'vitest';
-import { MidiService, MidiMessage, MidiCCMapping, MIDI_CC } from './midi.service';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MIDI_CC, MidiCCMapping, MidiMessage, MidiService } from './midi.service';
 
 // Mock Web MIDI API
 const createMockMIDIAccess = () => {
@@ -18,11 +18,11 @@ const createMockMIDIAccess = () => {
     // Helper to simulate receiving a message
     simulateMessage(data: number[]): void {
       if (this.onmidimessage) {
-        const event = {
+        const event: Pick<MIDIMessageEvent, 'data' | 'timeStamp'> = {
           data: new Uint8Array(data),
           timeStamp: performance.now(),
-        } as MIDIMessageEvent;
-        this.onmidimessage(event);
+        };
+        this.onmidimessage(event as MIDIMessageEvent);
       }
     }
   }
@@ -128,6 +128,52 @@ describe('MidiService', () => {
       expect(outputs.length).toBe(1);
       expect(outputs[0].name).toBe('Test MIDI Output');
     });
+
+    it('should not deliver messages twice after a repeated access request', async () => {
+      await service.requestAccess();
+      const firstAccess = mockMidiAccess;
+      // Each request yields a new MIDIAccess with its own port objects
+      const secondAccess = createMockMIDIAccess();
+      Object.defineProperty(navigator, 'requestMIDIAccess', {
+        value: vi.fn().mockResolvedValue(secondAccess),
+        writable: true,
+        configurable: true,
+      });
+      await service.requestAccess();
+
+      const received = vi.fn();
+      service.onNoteOn(received);
+      firstAccess._mockInput.simulateMessage([0x90, 60, 100]);
+      secondAccess._mockInput.simulateMessage([0x90, 60, 100]);
+
+      expect(received).toHaveBeenCalledTimes(1);
+      expect(firstAccess.onstatechange).toBeNull();
+      expect(secondAccess.onstatechange).not.toBeNull();
+    });
+
+    it('should not connect when disconnect() runs while the request is pending', async () => {
+      let grant!: (access: typeof mockMidiAccess) => void;
+      Object.defineProperty(navigator, 'requestMIDIAccess', {
+        value: vi.fn(
+          () =>
+            new Promise<typeof mockMidiAccess>(resolve => {
+              grant = resolve;
+            })
+        ),
+        writable: true,
+        configurable: true,
+      });
+
+      const pending = service.requestAccess();
+      service.disconnect();
+      grant(mockMidiAccess);
+
+      expect(await pending).toBe(false);
+      expect(service.connected()).toBe(false);
+      expect(service.inputs().length).toBe(0);
+      expect(mockMidiAccess.onstatechange).toBeNull();
+      expect(mockMidiAccess._mockInput.onmidimessage).toBeNull();
+    });
   });
 
   describe('disconnect', () => {
@@ -136,6 +182,30 @@ describe('MidiService', () => {
       expect(service.connected()).toBe(true);
 
       service.disconnect();
+
+      expect(service.connected()).toBe(false);
+      expect(service.inputs().length).toBe(0);
+      expect(service.outputs().length).toBe(0);
+    });
+
+    it('should detach the statechange handler on disconnect', async () => {
+      await service.requestAccess();
+      expect(mockMidiAccess.onstatechange).not.toBeNull();
+
+      service.disconnect();
+
+      expect(mockMidiAccess.onstatechange).toBeNull();
+    });
+
+    it('should ignore statechange events delivered after disconnect', async () => {
+      await service.requestAccess();
+      const handler = mockMidiAccess.onstatechange;
+      expect(handler).not.toBeNull();
+
+      service.disconnect();
+
+      // Simulate a device plug-in event arriving via a stale handler reference
+      handler?.(new Event('statechange'));
 
       expect(service.connected()).toBe(false);
       expect(service.inputs().length).toBe(0);
@@ -226,6 +296,21 @@ describe('MidiService', () => {
       const activeNotes = service.activeNotes();
       expect(activeNotes.length).toBe(0);
     });
+
+    it('should track the same note on different channels independently', async () => {
+      await service.requestAccess();
+
+      mockMidiAccess._mockInput.simulateMessage([0x90, 60, 100]); // ch 0
+      mockMidiAccess._mockInput.simulateMessage([0x91, 60, 90]); // ch 1
+      expect(service.activeNotes().length).toBe(2);
+
+      mockMidiAccess._mockInput.simulateMessage([0x80, 60, 0]); // off on ch 0
+
+      const activeNotes = service.activeNotes();
+      expect(activeNotes.length).toBe(1);
+      expect(activeNotes[0].channel).toBe(1);
+      expect(activeNotes[0].data1).toBe(60);
+    });
   });
 
   describe('CC mapping', () => {
@@ -274,7 +359,7 @@ describe('MidiService', () => {
       await service.requestAccess();
       service.addCCMapping(testMapping);
 
-      const ccEvents: { mappingId: string; scaledValue: number }[] = [];
+      const ccEvents: Array<{ mappingId: string; scaledValue: number }> = [];
       service.onCCChange(event => ccEvents.push(event));
 
       // CC#7 = 64 (midpoint of 0-127)
@@ -297,13 +382,26 @@ describe('MidiService', () => {
       };
       service.addCCMapping(invertedMapping);
 
-      const ccEvents: { scaledValue: number }[] = [];
+      const ccEvents: Array<{ scaledValue: number }> = [];
       service.onCCChange(event => ccEvents.push(event));
 
       // CC#7 = 0 (minimum) -> should map to maximum when inverted
       mockMidiAccess._mockInput.simulateMessage([0xb0, 7, 0]);
 
       expect(ccEvents[0].scaledValue).toBe(12);
+    });
+
+    it('should not emit CC events for unlearned mappings (negative sentinel)', async () => {
+      await service.requestAccess();
+      service.addCCMapping({ ...testMapping, id: 'unlearned', ccNumber: -1 });
+
+      const ccEvents: unknown[] = [];
+      service.onCCChange(event => ccEvents.push(event));
+
+      // CC 0 (Bank Select) must not match the -1 sentinel
+      mockMidiAccess._mockInput.simulateMessage([0xb0, 0, 64]);
+
+      expect(ccEvents.length).toBe(0);
     });
 
     it('should clear all mappings', () => {
@@ -348,7 +446,7 @@ describe('MidiService', () => {
       expect(learnCompleteEvents[0].ccNumber).toBe(74);
     });
 
-    it('should timeout MIDI Learn', async () => {
+    it('should timeout MIDI Learn', () => {
       vi.useFakeTimers();
 
       service.startMidiLearn('test-control', 1000);
@@ -402,6 +500,47 @@ describe('MidiService', () => {
 
       expect(mockMidiAccess._mockOutput.sentMessages).toContainEqual([0xb0, 123, 0]);
     });
+
+    it('should clamp out-of-range pitch bend values instead of wrapping', async () => {
+      await service.requestAccess();
+
+      service.sendPitchBend('output-1', 8192, 0);
+      service.sendPitchBend('output-1', -9000, 0);
+
+      expect(mockMidiAccess._mockOutput.sentMessages).toContainEqual([0xe0, 0x7f, 0x7f]);
+      expect(mockMidiAccess._mockOutput.sentMessages).toContainEqual([0xe0, 0, 0]);
+    });
+
+    it('should clamp data bytes to 0-127 so they never set the status bit', async () => {
+      await service.requestAccess();
+
+      service.sendCC('output-1', MIDI_CC.VOLUME, 200, 0);
+      service.sendNoteOn('output-1', 130, 300, 0);
+      service.sendNoteOff('output-1', -5, Number.NaN, 0);
+      service.sendProgramChange('output-1', 128, 0);
+
+      expect(mockMidiAccess._mockOutput.sentMessages).toContainEqual([0xb0, MIDI_CC.VOLUME, 127]);
+      expect(mockMidiAccess._mockOutput.sentMessages).toContainEqual([0x90, 127, 127]);
+      expect(mockMidiAccess._mockOutput.sentMessages).toContainEqual([0x80, 0, 0]);
+      expect(mockMidiAccess._mockOutput.sentMessages).toContainEqual([0xc0, 127]);
+    });
+
+    it('should keep out-of-range channels within the status byte nibble', async () => {
+      await service.requestAccess();
+
+      // Channel 32 must not turn a Note On (0x90) into a Control Change (0xB0)
+      service.sendNoteOn('output-1', 60, 100, 32);
+
+      expect(mockMidiAccess._mockOutput.sentMessages).toContainEqual([0x90, 60, 100]);
+    });
+
+    it('should look up outputs by id and ignore unknown output ids', async () => {
+      await service.requestAccess();
+
+      service.sendNoteOn('no-such-output', 60, 100, 0);
+
+      expect(mockMidiAccess._mockOutput.sentMessages.length).toBe(0);
+    });
   });
 
   describe('utility methods', () => {
@@ -428,6 +567,23 @@ describe('MidiService', () => {
       expect(service.unmapCCValue(0, 0, 100)).toBe(0);
       expect(service.unmapCCValue(100, 0, 100)).toBe(127);
       expect(service.unmapCCValue(50, 0, 100)).toBe(64);
+    });
+
+    it('should keep unmapped CC values within 0-127', () => {
+      expect(service.unmapCCValue(150, 0, 100)).toBe(127);
+      expect(service.unmapCCValue(-20, 0, 100)).toBe(0);
+      // An empty range would divide by zero (NaN / Infinity)
+      expect(service.unmapCCValue(5, 5, 5)).toBe(0);
+      expect(service.unmapCCValue(6, 5, 5)).toBe(0);
+    });
+
+    it('should name notes below MIDI 0', () => {
+      expect(service.getNoteInfo(-1)).toMatchObject({ name: 'B', octave: -2 });
+      expect(service.getNoteInfo(service.getNoteNumber('C', -2))).toMatchObject({
+        number: -12,
+        name: 'C',
+        octave: -2,
+      });
     });
 
     it('should export mappings to JSON', () => {

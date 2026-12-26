@@ -1,4 +1,15 @@
-import { Component, ChangeDetectionStrategy, input, output, signal, computed } from '@angular/core';
+import {
+  AfterViewChecked,
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  ElementRef,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { LogEntry, LogFilter } from './native.types';
@@ -16,183 +27,20 @@ import { LogEntry, LogFilter } from './native.types';
   selector: 'tw-log-viewer',
   standalone: true,
   imports: [CommonModule, FormsModule],
-  template: `
-    <div class="flex flex-col h-full bg-white dark:bg-gray-900 rounded-lg overflow-hidden">
-      <!-- Toolbar -->
-      <div
-        class="flex items-center gap-2 px-3 py-2 border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800"
-      >
-        <!-- Search -->
-        <div class="flex-1 relative">
-          <svg
-            class="absolute left-2 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400"
-            fill="none"
-            stroke="currentColor"
-            viewBox="0 0 24 24"
-          >
-            <path
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              stroke-width="2"
-              d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
-            />
-          </svg>
-          <input
-            type="text"
-            class="w-full pl-8 pr-3 py-1.5 text-sm bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-900 dark:text-gray-100"
-            placeholder="Search logs..."
-            [(ngModel)]="searchQuery"
-            (ngModelChange)="onFilterChange()"
-          />
-        </div>
-
-        <!-- Level filter -->
-        <div class="flex items-center gap-1">
-          @for (level of logLevels; track level.value) {
-            <button
-              type="button"
-              class="px-2 py-1 text-xs font-medium rounded transition-colors"
-              [class]="getLevelFilterClasses(level.value)"
-              (click)="toggleLevelFilter(level.value)"
-            >
-              {{ level.label }}
-            </button>
-          }
-        </div>
-
-        <!-- Actions -->
-        <div class="flex items-center gap-1">
-          <button
-            type="button"
-            class="p-1.5 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500"
-            [class.text-blue-500]="autoScroll()"
-            [attr.aria-label]="autoScroll() ? 'Disable auto-scroll' : 'Enable auto-scroll'"
-            (click)="autoScroll.set(!autoScroll())"
-          >
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M19 14l-7 7m0 0l-7-7m7 7V3"
-              />
-            </svg>
-          </button>
-          <button
-            type="button"
-            class="p-1.5 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500"
-            [attr.aria-label]="'Export logs'"
-            (click)="exportLogs()"
-          >
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"
-              />
-            </svg>
-          </button>
-          <button
-            type="button"
-            class="p-1.5 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500"
-            [attr.aria-label]="'Clear logs'"
-            (click)="clearLogs.emit()"
-          >
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
-              />
-            </svg>
-          </button>
-        </div>
-      </div>
-
-      <!-- Log entries -->
-      <div class="flex-1 overflow-y-auto">
-        @if (filteredEntries().length === 0) {
-          <div class="flex items-center justify-center h-full text-gray-500 dark:text-gray-400">
-            @if (entries().length === 0) {
-              <p>No log entries</p>
-            } @else {
-              <p>No entries match the current filter</p>
-            }
-          </div>
-        } @else {
-          <table class="w-full text-sm">
-            <tbody>
-              @for (entry of filteredEntries(); track entry.id) {
-                <tr
-                  class="border-b border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800/50 cursor-pointer"
-                  [class.bg-red-50]="entry.level === 'error' || entry.level === 'fatal'"
-                  [class.dark:bg-red-900/20]="entry.level === 'error' || entry.level === 'fatal'"
-                  (click)="selectEntry(entry)"
-                >
-                  <!-- Timestamp -->
-                  <td
-                    class="px-3 py-2 text-gray-500 dark:text-gray-400 whitespace-nowrap font-mono text-xs"
-                  >
-                    {{ formatTimestamp(entry.timestamp) }}
-                  </td>
-
-                  <!-- Level badge -->
-                  <td class="px-2 py-2">
-                    <span [class]="getLevelBadgeClasses(entry.level)">
-                      {{ entry.level.toUpperCase() }}
-                    </span>
-                  </td>
-
-                  <!-- Source -->
-                  @if (showSource()) {
-                    <td
-                      class="px-2 py-2 text-gray-500 dark:text-gray-400 whitespace-nowrap text-xs"
-                    >
-                      {{ entry.source || '-' }}
-                    </td>
-                  }
-
-                  <!-- Message -->
-                  <td class="px-3 py-2 text-gray-900 dark:text-gray-100 truncate max-w-md">
-                    {{ entry.message }}
-                  </td>
-                </tr>
-              }
-            </tbody>
-          </table>
-        }
-      </div>
-
-      <!-- Status bar -->
-      <div
-        class="flex items-center justify-between px-3 py-1.5 text-xs text-gray-500 dark:text-gray-400 border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 rounded-b-lg"
-      >
-        <span>{{ filteredEntries().length }} / {{ entries().length }} entries</span>
-        <span>
-          @if (autoScroll()) {
-            Auto-scrolling
-          } @else {
-            Scroll paused
-          }
-        </span>
-      </div>
-    </div>
-  `,
+  templateUrl: './log-viewer.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'tw-log-viewer block',
   },
 })
-export class TwLogViewerComponent {
+export class TwLogViewerComponent implements AfterViewChecked {
   // Inputs
   public readonly entries = input<LogEntry[]>([]);
   public readonly showSource = input(true);
 
   // Outputs
   public readonly entrySelect = output<LogEntry>();
-  public readonly clearLogs = output<void>();
+  public readonly clearLogs = output();
   public readonly exportClick = output<LogEntry[]>();
 
   // State
@@ -210,6 +58,27 @@ export class TwLogViewerComponent {
     { value: 'error' as const, label: 'ERROR' },
     { value: 'fatal' as const, label: 'FATAL' },
   ];
+
+  private readonly scrollContainer = viewChild<ElementRef<HTMLElement>>('scrollContainer');
+  private shouldScroll = false;
+
+  constructor() {
+    // Keep the newest entry in view while auto-scroll is enabled
+    effect(() => {
+      this.filteredEntries();
+      if (this.autoScroll()) {
+        this.shouldScroll = true;
+      }
+    });
+  }
+
+  public ngAfterViewChecked(): void {
+    const el = this.scrollContainer()?.nativeElement;
+    if (this.shouldScroll && el) {
+      el.scrollTop = el.scrollHeight;
+    }
+    this.shouldScroll = false;
+  }
 
   // Computed
   protected readonly filteredEntries = computed(() => {
@@ -246,6 +115,60 @@ export class TwLogViewerComponent {
     // Filter change triggers computed update automatically
   }
 
+  /** Row last focused; with the selection, it anchors the single row tab stop. */
+  protected readonly focusedEntryId = signal<string | null>(null);
+
+  /**
+   * Roving tabindex: only one row is in the Tab order (a long log would
+   * otherwise need one Tab per entry to get past it); arrows move between rows.
+   */
+  protected readonly tabStopEntryId = computed(() => {
+    const entries = this.filteredEntries();
+    const isShown = (id: string | null | undefined) =>
+      id != null && entries.some(entry => entry.id === id);
+    const focused = this.focusedEntryId();
+    if (isShown(focused)) return focused;
+    const selected = this.selectedEntry()?.id;
+    if (isShown(selected)) return selected;
+    return entries[0]?.id ?? null;
+  });
+
+  protected onRowKeydown(entry: LogEntry, event: KeyboardEvent): void {
+    const row = event.currentTarget as HTMLElement;
+    const rows = [...(row.parentElement?.children ?? [])] as HTMLElement[];
+    const index = rows.indexOf(row);
+    let target: HTMLElement | undefined;
+    switch (event.key) {
+      case 'Enter':
+      case ' ': {
+        event.preventDefault();
+        this.selectEntry(entry);
+        return;
+      }
+      case 'ArrowDown': {
+        target = rows[index + 1];
+        break;
+      }
+      case 'ArrowUp': {
+        target = rows[index - 1];
+        break;
+      }
+      case 'Home': {
+        target = rows[0];
+        break;
+      }
+      case 'End': {
+        target = rows.at(-1);
+        break;
+      }
+      default: {
+        return;
+      }
+    }
+    event.preventDefault();
+    target?.focus();
+  }
+
   protected selectEntry(entry: LogEntry): void {
     this.selectedEntry.set(entry);
     this.entrySelect.emit(entry);
@@ -266,7 +189,7 @@ export class TwLogViewerComponent {
     const base = 'transition-colors';
 
     if (!isActive) {
-      return `${base} bg-gray-100 dark:bg-gray-700 text-gray-400`;
+      return `${base} bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300`;
     }
 
     const levelClasses: Record<LogEntry['level'], string> = {
@@ -284,7 +207,7 @@ export class TwLogViewerComponent {
     const base = 'px-1.5 py-0.5 text-xs font-medium rounded';
 
     const levelClasses: Record<LogEntry['level'], string> = {
-      debug: 'bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-400',
+      debug: 'bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300',
       info: 'bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300',
       warn: 'bg-yellow-100 dark:bg-yellow-900/50 text-yellow-700 dark:text-yellow-300',
       error: 'bg-red-100 dark:bg-red-900/50 text-red-700 dark:text-red-300',

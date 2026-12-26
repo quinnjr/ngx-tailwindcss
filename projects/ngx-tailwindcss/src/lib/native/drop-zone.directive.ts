@@ -1,11 +1,11 @@
 import {
   Directive,
   ElementRef,
+  HostBinding,
+  HostListener,
   inject,
   input,
   output,
-  HostBinding,
-  HostListener,
   signal,
 } from '@angular/core';
 import { DragData, DropEvent } from './native.types';
@@ -52,7 +52,7 @@ export class TwDropZoneDirective {
 
   protected get isEnabled(): boolean {
     const value = this.twDropZone();
-    return value === '' || value === true;
+    return value === '' || value;
   }
 
   @HostListener('dragenter', ['$event'])
@@ -112,19 +112,26 @@ export class TwDropZoneDirective {
     if (!event.dataTransfer) return;
 
     // Try to parse drag data
+    // Plain text (e.g. a text selection or a link from another app) carries no
+    // JSON payload, so it is reported as `text`, matching what validateDrag accepts
+    const dataTransfer = event.dataTransfer;
+    const textData = (): DragData => {
+      const text = dataTransfer.getData('text/plain');
+      return text ? { type: 'text', data: text } : { type: 'unknown', data: null };
+    };
     let data: DragData;
     try {
       const jsonData = event.dataTransfer.getData('application/json');
-      data = jsonData ? JSON.parse(jsonData) : { type: 'unknown', data: null };
+      data = jsonData ? JSON.parse(jsonData) : textData();
     } catch {
-      data = { type: 'text', data: event.dataTransfer.getData('text/plain') };
+      data = textData();
     }
 
     // Check if files were dropped
     if (event.dataTransfer.files.length > 0) {
       data = {
         type: 'files',
-        data: Array.from(event.dataTransfer.files),
+        data: [...event.dataTransfer.files],
       };
     }
 

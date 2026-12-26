@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main, develop]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -17,19 +20,18 @@ jobs:
 
     strategy:
       matrix:
-        node-version: [20.x, 22.x]
+        # pnpm 11 requires Node >= 22.13 (it loads node:sqlite)
+        node-version: [22.x, 24.x]
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          version: 9
+        uses: pnpm/action-setup@v6.0.9
 
       - name: Setup Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
           cache: 'pnpm'
@@ -46,7 +48,7 @@ jobs:
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '22.x'
         with:
           name: dist
           path: dist/
@@ -58,17 +60,15 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          version: 9
+        uses: pnpm/action-setup@v6.0.9
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
-          node-version: 20.x
+          node-version: 22.x
           cache: 'pnpm'
 
       # Install only root/library dependencies (exclude docs which needs built library)
@@ -80,26 +80,25 @@ jobs:
 
       - name: Run lint
         run: pnpm run lint
-        continue-on-error: true  # TODO: Fix lint errors and remove this
 
-  docs:
+  # Build-verify only. Deployment to GitHub Pages happens exclusively via
+  # release.yml's configure-pages/deploy-pages route.
+  docs-build-only:
     name: Build Docs
     runs-on: ubuntu-latest
     needs: build
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          version: 9
+        uses: pnpm/action-setup@v6.0.9
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
-          node-version: 20.x
+          node-version: 22.x
           cache: 'pnpm'
 
       # Install only root/library dependencies first
@@ -114,7 +113,7 @@ jobs:
         run: cd docs && pnpm install --frozen-lockfile
 
       - name: Build docs
-        run: cd docs && pnpm run build
+        run: cd docs && pnpm run build --configuration github-pages
 
       - name: Upload docs artifacts
         uses: actions/upload-artifact@v7

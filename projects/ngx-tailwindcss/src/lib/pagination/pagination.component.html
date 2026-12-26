@@ -5,7 +5,7 @@
         type="button"
         [disabled]="currentPageValue() <= 1"
         [class]="simpleButtonClasses(currentPageValue() <= 1)"
-        (click)="goToPage(currentPageValue() - 1)"
+        (click)="goToPage(currentPageValue() - 1, $event)"
       >
         <svg
           class="w-5 h-5 mr-1"
@@ -18,14 +18,14 @@
         </svg>
         Previous
       </button>
-      <span class="text-sm text-slate-600">
+      <span class="text-sm text-slate-600 dark:text-slate-400">
         Page {{ currentPageValue() }} of {{ totalPagesValue() }}
       </span>
       <button
         type="button"
         [disabled]="currentPageValue() >= totalPagesValue()"
         [class]="simpleButtonClasses(currentPageValue() >= totalPagesValue())"
-        (click)="goToPage(currentPageValue() + 1)"
+        (click)="goToPage(currentPageValue() + 1, $event)"
       >
         Next
         <svg
@@ -42,12 +42,37 @@
   }
   @default {
     <nav class="flex items-center gap-1" aria-label="Pagination">
+      <!-- First -->
+      @if (_showFirstLast()) {
+        <button
+          type="button"
+          [disabled]="currentPageValue() <= 1"
+          [class]="navButtonClasses(currentPageValue() <= 1)"
+          (click)="goToPage(1, $event)"
+          aria-label="First page"
+        >
+          <svg
+            class="w-5 h-5"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            stroke-width="2"
+          >
+            <path
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              d="M11 19l-7-7 7-7m8 14l-7-7 7-7"
+            />
+          </svg>
+        </button>
+      }
+
       <!-- Previous -->
       <button
         type="button"
         [disabled]="currentPageValue() <= 1"
         [class]="navButtonClasses(currentPageValue() <= 1)"
-        (click)="goToPage(currentPageValue() - 1)"
+        (click)="goToPage(currentPageValue() - 1, $event)"
         aria-label="Previous page"
       >
         <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -57,14 +82,14 @@
 
       <!-- Page numbers -->
       @for (page of visiblePages(); track page) {
-        @if (page === '...') {
+        @if (page.startsWith('...')) {
           <span [class]="ellipsisClasses()">...</span>
         } @else {
           <button
             type="button"
             [class]="pageButtonClasses(+page === currentPageValue())"
             [attr.aria-current]="+page === currentPageValue() ? 'page' : null"
-            (click)="goToPage(+page)"
+            (click)="goToPage(+page, $event)"
           >
             {{ page }}
           </button>
@@ -76,13 +101,34 @@
         type="button"
         [disabled]="currentPageValue() >= totalPagesValue()"
         [class]="navButtonClasses(currentPageValue() >= totalPagesValue())"
-        (click)="goToPage(currentPageValue() + 1)"
+        (click)="goToPage(currentPageValue() + 1, $event)"
         aria-label="Next page"
       >
         <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
           <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
         </svg>
       </button>
+
+      <!-- Last -->
+      @if (_showFirstLast()) {
+        <button
+          type="button"
+          [disabled]="currentPageValue() >= totalPagesValue()"
+          [class]="navButtonClasses(currentPageValue() >= totalPagesValue())"
+          (click)="goToPage(totalPagesValue(), $event)"
+          aria-label="Last page"
+        >
+          <svg
+            class="w-5 h-5"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            stroke-width="2"
+          >
+            <path stroke-linecap="round" stroke-linejoin="round" d="M13 5l7 7-7 7M5 5l7 7-7 7" />
+          </svg>
+        </button>
+      }
     </nav>
   }
 }

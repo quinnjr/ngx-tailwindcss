@@ -3,9 +3,10 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
-  DestroyRef,
   inject,
   input,
+  linkedSignal,
+  NgZone,
   numberAttribute,
   OnDestroy,
   output,
@@ -44,7 +45,7 @@ const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 
   },
 })
 export class TwTunerComponent implements AfterViewInit, OnDestroy {
-  private readonly destroyRef = inject(DestroyRef);
+  private readonly zone = inject(NgZone);
 
   readonly variant = input<TunerVariant>('default');
   readonly mode = input<TunerMode>('chromatic');
@@ -60,19 +61,25 @@ export class TwTunerComponent implements AfterViewInit, OnDestroy {
 
   readonly tuningChange = output<TuningData>();
   readonly inTune = output<boolean>();
+  /** Emits when microphone access or audio setup fails */
+  readonly error = output<string>();
 
   protected readonly isListening = signal(false);
+  protected readonly errorState = signal<string | null>(null);
   protected readonly currentFrequency = signal(0);
   protected readonly currentNote = signal('--');
   protected readonly currentOctave = signal(4);
   protected readonly currentCents = signal(0);
-  protected readonly selectedString = signal(0); // For instrument modes
+  // For instrument modes; reset when the mode (and so the string set) changes
+  protected readonly selectedString = linkedSignal({ source: this.mode, computation: () => 0 });
 
   private audioContext: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   private mediaStream: MediaStream | null = null;
   private animationFrameId: number | null = null;
   private dataArray: Float32Array<ArrayBuffer> | null = null;
+  private starting = false;
+  private destroyed = false;
 
   protected readonly isInTune = computed(() => {
     const cents = Math.abs(this.currentCents());
@@ -82,16 +89,21 @@ export class TwTunerComponent implements AfterViewInit, OnDestroy {
   protected readonly tuningStrings = computed(() => {
     const mode = this.mode();
     switch (mode) {
-      case 'guitar':
+      case 'guitar': {
         return GUITAR_TUNING;
-      case 'bass':
+      }
+      case 'bass': {
         return BASS_TUNING;
-      case 'ukulele':
+      }
+      case 'ukulele': {
         return UKULELE_TUNING;
-      case 'violin':
+      }
+      case 'violin': {
         return VIOLIN_TUNING;
-      default:
+      }
+      default: {
         return [];
+      }
     }
   });
 
@@ -143,26 +155,60 @@ export class TwTunerComponent implements AfterViewInit, OnDestroy {
     const cents = this.currentCents();
     const base = 'font-mono text-lg';
 
-    if (cents < -this.tolerance()) return `${base} text-blue-400`;
-    if (cents > this.tolerance()) return `${base} text-red-400`;
-    return `${base} text-green-400`;
+    // minimal sits on the page background: the 400 shades are ~1.9-2.8:1 on a
+    // light page, so it uses the 700 shades there
+    const minimal = this.variant() === 'minimal';
+    if (cents < -this.tolerance()) {
+      return `${base} ${minimal ? 'text-blue-700 dark:text-blue-400' : 'text-blue-400'}`;
+    }
+    if (cents > this.tolerance()) {
+      return `${base} ${minimal ? 'text-red-700 dark:text-red-400' : 'text-red-400'}`;
+    }
+    return `${base} ${minimal ? 'text-green-700 dark:text-green-400' : 'text-green-400'}`;
   });
+
+  // Secondary text (octave, scale, frequency, hints): slate-400 on the dark
+  // panels, darker on the minimal variant's (typically light) page background
+  protected readonly mutedClass = computed(() =>
+    this.variant() === 'minimal' ? 'text-slate-600 dark:text-slate-400' : 'text-slate-400'
+  );
+
+  protected readonly successClass = computed(() =>
+    this.variant() === 'minimal' ? 'text-green-700 dark:text-green-400' : 'text-green-400'
+  );
+
+  protected readonly errorClass = computed(() =>
+    this.variant() === 'minimal' ? 'text-red-700 dark:text-red-400' : 'text-red-400'
+  );
 
   ngAfterViewInit(): void {
     if (this.autoStart()) {
-      this.startListening();
+      void this.startListening();
     }
   }
 
   ngOnDestroy(): void {
+    this.destroyed = true;
     this.stopListening();
   }
 
   async startListening(): Promise<void> {
-    if (this.isListening()) return;
+    if (this.isListening() || this.starting || this.destroyed) return;
+
+    this.errorState.set(null);
+    this.starting = true;
 
     try {
-      this.mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // Destroyed (or stopped) while the permission prompt was pending:
+      // release the microphone instead of leaking a live stream.
+      if (this.destroyed || !this.starting) {
+        stream.getTracks().forEach(track => {
+          track.stop();
+        });
+        return;
+      }
+      this.mediaStream = stream;
       this.audioContext = new AudioContext();
       this.analyser = this.audioContext.createAnalyser();
       this.analyser.fftSize = 4096;
@@ -170,16 +216,26 @@ export class TwTunerComponent implements AfterViewInit, OnDestroy {
       const source = this.audioContext.createMediaStreamSource(this.mediaStream);
       source.connect(this.analyser);
 
-      this.dataArray = new Float32Array(this.analyser.fftSize) as Float32Array<ArrayBuffer>;
+      this.dataArray = new Float32Array(this.analyser.fftSize);
       this.isListening.set(true);
 
-      this.detectPitch();
+      // Pitch detection loop runs outside the zone; signal writes re-enter it
+      this.zone.runOutsideAngular(() => {
+        this.detectPitch();
+      });
     } catch (error) {
-      console.error('Error accessing microphone:', error);
+      const message =
+        error instanceof Error && error.message ? error.message : 'Microphone access denied';
+      this.stopListening();
+      this.errorState.set(message);
+      this.error.emit(message);
+    } finally {
+      this.starting = false;
     }
   }
 
   stopListening(): void {
+    this.starting = false;
     this.isListening.set(false);
 
     if (this.animationFrameId) {
@@ -188,12 +244,14 @@ export class TwTunerComponent implements AfterViewInit, OnDestroy {
     }
 
     if (this.mediaStream) {
-      this.mediaStream.getTracks().forEach(track => track.stop());
+      this.mediaStream.getTracks().forEach(track => {
+        track.stop();
+      });
       this.mediaStream = null;
     }
 
     if (this.audioContext) {
-      this.audioContext.close();
+      void this.audioContext.close();
       this.audioContext = null;
     }
 
@@ -205,7 +263,7 @@ export class TwTunerComponent implements AfterViewInit, OnDestroy {
     if (this.isListening()) {
       this.stopListening();
     } else {
-      this.startListening();
+      void this.startListening();
     }
   }
 
@@ -216,32 +274,37 @@ export class TwTunerComponent implements AfterViewInit, OnDestroy {
     const frequency = this.autoCorrelate(this.dataArray, this.audioContext!.sampleRate);
 
     if (frequency > 0) {
-      this.currentFrequency.set(Math.round(frequency * 10) / 10);
+      // Re-enter the zone only for template-feeding signal writes and outputs
+      this.zone.run(() => {
+        this.currentFrequency.set(Math.round(frequency * 10) / 10);
 
-      const noteData = this.frequencyToNote(frequency);
-      this.currentNote.set(noteData.note);
-      this.currentOctave.set(noteData.octave);
-      this.currentCents.set(noteData.cents);
+        const noteData = this.frequencyToNote(frequency);
+        this.currentNote.set(noteData.note);
+        this.currentOctave.set(noteData.octave);
+        this.currentCents.set(noteData.cents);
 
-      const tuningData: TuningData = {
-        frequency,
-        note: noteData.note,
-        octave: noteData.octave,
-        cents: noteData.cents,
-        inTune: Math.abs(noteData.cents) <= this.tolerance(),
-      };
+        const tuningData: TuningData = {
+          frequency,
+          note: noteData.note,
+          octave: noteData.octave,
+          cents: noteData.cents,
+          inTune: Math.abs(noteData.cents) <= this.tolerance(),
+        };
 
-      this.tuningChange.emit(tuningData);
-      this.inTune.emit(tuningData.inTune);
+        this.tuningChange.emit(tuningData);
+        this.inTune.emit(tuningData.inTune);
+      });
     }
 
-    this.animationFrameId = requestAnimationFrame(() => this.detectPitch());
+    this.animationFrameId = requestAnimationFrame(() => {
+      this.detectPitch();
+    });
   }
 
   private autoCorrelate(buffer: Float32Array, sampleRate: number): number {
     // Simple autocorrelation-based pitch detection
     const size = buffer.length;
-    let maxSamples = Math.floor(size / 2);
+    const maxSamples = Math.floor(size / 2);
     let bestOffset = -1;
     let bestCorrelation = 0;
     let foundGoodCorrelation = false;
@@ -256,15 +319,22 @@ export class TwTunerComponent implements AfterViewInit, OnDestroy {
     // Not enough signal
     if (rms < 0.01) return -1;
 
-    let lastCorrelation = 1;
-    for (let offset = 0; offset < maxSamples; offset++) {
-      let correlation = 0;
+    // Restrict the offset search to the musical range (~30 Hz to ~2 kHz):
+    // the floor must sit below bass E1 (41.2 Hz) so low strings are detectable.
+    const minOffset = Math.max(1, Math.floor(sampleRate / 2000));
+    const maxOffset = Math.min(maxSamples, Math.ceil(sampleRate / 30));
 
+    const correlationAt = (offset: number): number => {
+      let difference = 0;
       for (let i = 0; i < maxSamples; i++) {
-        correlation += Math.abs(buffer[i] - buffer[i + offset]);
+        difference += Math.abs(buffer[i] - buffer[i + offset]);
       }
+      return 1 - difference / maxSamples;
+    };
 
-      correlation = 1 - correlation / maxSamples;
+    let lastCorrelation = 1;
+    for (let offset = minOffset; offset < maxOffset; offset++) {
+      const correlation = correlationAt(offset);
 
       if (correlation > 0.9 && correlation > lastCorrelation) {
         foundGoodCorrelation = true;
@@ -280,7 +350,20 @@ export class TwTunerComponent implements AfterViewInit, OnDestroy {
     }
 
     if (bestCorrelation > 0.01 && bestOffset > 0) {
-      return sampleRate / bestOffset;
+      // Whole-sample lags quantise the pitch in steps of ~15-25 cents for
+      // the upper strings, far coarser than the in-tune tolerance, so refine
+      // the peak to a fractional lag. The mean-absolute-difference measure
+      // is V-shaped around its peak, so interpolate linearly from both sides.
+      let shift = 0;
+      if (bestOffset > minOffset && bestOffset + 1 <= maxSamples) {
+        const before = correlationAt(bestOffset - 1);
+        const after = correlationAt(bestOffset + 1);
+        const drop = bestCorrelation - Math.min(before, after);
+        if (drop > 0) {
+          shift = Math.max(-0.5, Math.min(0.5, (after - before) / (2 * drop)));
+        }
+      }
+      return sampleRate / (bestOffset + shift);
     }
 
     return -1;
@@ -309,7 +392,7 @@ export class TwTunerComponent implements AfterViewInit, OnDestroy {
 
   protected getExpectedFrequency(noteName: string): number {
     // Parse note name like "E2" into note and octave
-    const match = noteName.match(/([A-G]#?)(\d)/);
+    const match = /([A-G]#?)(\d)/.exec(noteName);
     if (!match) return 0;
 
     const note = match[1];
@@ -320,6 +403,6 @@ export class TwTunerComponent implements AfterViewInit, OnDestroy {
 
     // Calculate semitones from A4
     const semitonesFromA4 = (octave - 4) * 12 + (noteIndex - 9);
-    return this.referenceFrequency() * Math.pow(2, semitonesFromA4 / 12);
+    return this.referenceFrequency() * 2 ** (semitonesFromA4 / 12);
   }
 }

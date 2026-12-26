@@ -9,7 +9,12 @@ import {
   OnDestroy,
   OnInit,
   Output,
+  PLATFORM_ID,
 } from '@angular/core';
+import { isPlatformBrowser } from '@angular/common';
+
+/** Max delay between a touchstart and the click the browser synthesizes from it */
+const TOUCH_CLICK_WINDOW_MS = 1000;
 
 /**
  * Emits an event when a click occurs outside the host element
@@ -36,6 +41,7 @@ import {
 export class TwClickOutsideDirective implements OnInit, OnDestroy {
   private readonly el = inject(ElementRef);
   private readonly ngZone = inject(NgZone);
+  private readonly platformId = inject(PLATFORM_ID);
 
   /** Event emitted when a click occurs outside the element */
   @Output('twClickOutside') clickOutside = new EventEmitter<MouseEvent>();
@@ -52,8 +58,13 @@ export class TwClickOutsideDirective implements OnInit, OnDestroy {
   private clickHandler: ((event: MouseEvent) => void) | null = null;
   private isListening = false;
   private delayTimeout: ReturnType<typeof setTimeout> | null = null;
+  private destroyed = false;
+  /** Timestamp of the last touchstart, used to drop the click that a tap synthesizes */
+  private lastTouchTime = -Infinity;
 
   ngOnInit(): void {
+    if (!isPlatformBrowser(this.platformId)) return;
+
     this.setupListener();
   }
 
@@ -71,10 +82,18 @@ export class TwClickOutsideDirective implements OnInit, OnDestroy {
   }
 
   private attachListener(): void {
-    if (this.isListening) return;
+    // The deferred attach can resolve after the directive was destroyed
+    if (this.isListening || this.destroyed) return;
 
     this.clickHandler = (event: MouseEvent) => {
       if (!this.clickOutsideEnabled) return;
+
+      // A tap fires touchstart and then a compatibility click; only emit once
+      if (event.type === 'touchstart') {
+        this.lastTouchTime = event.timeStamp;
+      } else if (event.timeStamp - this.lastTouchTime < TOUCH_CLICK_WINDOW_MS) {
+        return;
+      }
 
       const target = event.target as HTMLElement;
 
@@ -100,17 +119,8 @@ export class TwClickOutsideDirective implements OnInit, OnDestroy {
   }
 
   private isExcluded(target: HTMLElement): boolean {
-    for (const selector of this.clickOutsideExclude) {
-      // Check if the target matches the selector or is a descendant
-      // eslint-disable-next-line unicorn/prefer-spread -- NodeListOf<Element> doesn't support spread in this TS config
-      const excludedElements = Array.from(document.querySelectorAll(selector));
-      for (const excluded of excludedElements) {
-        if (excluded.contains(target)) {
-          return true;
-        }
-      }
-    }
-    return false;
+    // Check if the target matches an excluded selector or is a descendant of one
+    return this.clickOutsideExclude.some(selector => target.closest(selector) !== null);
   }
 
   private detachListener(): void {
@@ -123,6 +133,7 @@ export class TwClickOutsideDirective implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.destroyed = true;
     if (this.delayTimeout) {
       clearTimeout(this.delayTimeout);
     }

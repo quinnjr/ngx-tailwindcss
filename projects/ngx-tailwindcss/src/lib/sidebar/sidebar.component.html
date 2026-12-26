@@ -1,20 +1,31 @@
 <!-- Backdrop -->
-@if (visible() && showBackdrop) {
+@if (visible() && showBackdrop()) {
   <div [class]="backdropClasses()" (click)="onBackdropClick()" aria-hidden="true"></div>
 }
 
 <!-- Sidebar panel -->
-<div [class]="panelClasses()" [attr.aria-hidden]="!visible()" role="dialog" aria-modal="true">
+<!-- Modal sidebars move focus inside and trap Tab while open; focus is restored on hide -->
+<div
+  [class]="panelClasses()"
+  [twFocusTrap]="visible() && modal()"
+  [focusTrapRestoreFocus]="false"
+  [attr.aria-hidden]="!visible()"
+  [attr.inert]="visible() ? null : ''"
+  role="dialog"
+  [attr.aria-modal]="modal() ? 'true' : null"
+  [attr.aria-label]="header() || ariaLabel() || null"
+  [attr.aria-labelledby]="header() ? null : ariaLabelledBy() || null"
+>
   <!-- Header -->
-  @if (header || showCloseButton) {
+  @if (header() || showCloseButton()) {
     <div [class]="headerClasses()">
-      @if (header) {
-        <h2 class="text-lg font-semibold text-slate-900">{{ header }}</h2>
+      @if (header()) {
+        <h2 class="text-lg font-semibold text-slate-900 dark:text-slate-100">{{ header() }}</h2>
       }
-      @if (showCloseButton) {
+      @if (showCloseButton()) {
         <button
           type="button"
-          class="p-2 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors"
+          class="p-2 rounded-lg text-slate-500 hover:text-slate-700 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-slate-700 transition-colors"
           (click)="hide()"
           aria-label="Close sidebar"
         >
@@ -38,8 +49,13 @@
   </div>
 
   <!-- Footer -->
-  @if (hasFooter) {
+  @if (footerTemplate) {
     <div [class]="footerClasses()">
+      <ng-container *ngTemplateOutlet="footerTemplate"></ng-container>
+    </div>
+  } @else {
+    <!-- Fallback slot for attribute-marked footers; hidden when nothing is projected -->
+    <div class="empty:hidden" [class]="footerClasses()">
       <ng-content select="[twSidebarFooter]"></ng-content>
     </div>
   }

@@ -1,6 +1,24 @@
-import { Component, ChangeDetectionStrategy, input, output, signal, computed } from '@angular/core';
+import {
+  afterNextRender,
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  ElementRef,
+  inject,
+  Injector,
+  input,
+  output,
+  signal,
+  untracked,
+} from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { AlertDialogType } from './native.types';
+
+let nextAlertDialogId = 0;
+
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /**
  * Alert dialog component
@@ -21,107 +39,21 @@ import { AlertDialogType } from './native.types';
   selector: 'tw-alert-dialog',
   standalone: true,
   imports: [CommonModule],
-  template: `
-    @if (open()) {
-      <!-- Backdrop -->
-      <div class="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-        <!-- Dialog -->
-        <div
-          class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl max-w-md w-full overflow-hidden"
-          role="alertdialog"
-          [attr.aria-labelledby]="'alert-title'"
-          [attr.aria-describedby]="'alert-message'"
-        >
-          <!-- Header with icon -->
-          <div class="flex items-start gap-4 p-6">
-            <!-- Icon -->
-            <div [class]="iconContainerClasses()">
-              @switch (type()) {
-                @case ('success') {
-                  <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      stroke-width="2"
-                      d="M5 13l4 4L19 7"
-                    />
-                  </svg>
-                }
-                @case ('warning') {
-                  <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      stroke-width="2"
-                      d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
-                    />
-                  </svg>
-                }
-                @case ('error') {
-                  <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      stroke-width="2"
-                      d="M6 18L18 6M6 6l12 12"
-                    />
-                  </svg>
-                }
-                @default {
-                  <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      stroke-width="2"
-                      d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-                    />
-                  </svg>
-                }
-              }
-            </div>
-
-            <!-- Content -->
-            <div class="flex-1">
-              <h3 id="alert-title" class="text-lg font-semibold text-gray-900 dark:text-gray-100">
-                {{ title() }}
-              </h3>
-              <p id="alert-message" class="mt-2 text-sm text-gray-600 dark:text-gray-400">
-                {{ message() }}
-              </p>
-
-              <!-- Don't show again checkbox -->
-              @if (showDontAskAgain()) {
-                <label
-                  class="flex items-center gap-2 mt-4 text-sm text-gray-600 dark:text-gray-400 cursor-pointer"
-                >
-                  <input
-                    type="checkbox"
-                    class="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-                    [checked]="dontAskAgain()"
-                    (change)="dontAskAgain.set(!dontAskAgain())"
-                  />
-                  Don't show this again
-                </label>
-              }
-            </div>
-          </div>
-
-          <!-- Footer -->
-          <div class="px-6 py-4 bg-gray-50 dark:bg-gray-900/50 flex justify-end">
-            <button type="button" [class]="buttonClasses()" (click)="onConfirm()">
-              {{ confirmLabel() }}
-            </button>
-          </div>
-        </div>
-      </div>
-    }
-  `,
+  templateUrl: './alert-dialog.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'tw-alert-dialog',
   },
 })
 export class TwAlertDialogComponent {
+  private readonly elementRef = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
+
+  /** Unique ids so several dialogs on a page don't share aria targets. */
+  protected readonly titleId = `tw-alert-dialog-title-${nextAlertDialogId}`;
+  protected readonly messageId = `tw-alert-dialog-message-${nextAlertDialogId++}`;
+
+  private previouslyFocused: HTMLElement | null = null;
   // Inputs
   public readonly open = input(false);
   public readonly title = input('');
@@ -136,6 +68,59 @@ export class TwAlertDialogComponent {
 
   // State
   protected readonly dontAskAgain = signal(false);
+
+  constructor() {
+    // Move focus into the dialog when it opens; restore it when it closes
+    effect(() => {
+      const isOpen = this.open();
+      untracked(() => {
+        if (typeof document === 'undefined') return;
+        if (isOpen) {
+          this.previouslyFocused = document.activeElement as HTMLElement | null;
+          afterNextRender(() => this.getFocusable().at(-1)?.focus(), {
+            injector: this.injector,
+          });
+        } else if (this.previouslyFocused) {
+          const toRestore = this.previouslyFocused;
+          this.previouslyFocused = null;
+          if (toRestore.isConnected) toRestore.focus();
+        }
+      });
+    });
+  }
+
+  /** Escape dismisses (acknowledges) the alert; Tab is trapped inside the dialog. */
+  protected onDialogKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.onConfirm();
+      return;
+    }
+
+    if (event.key !== 'Tab') return;
+
+    const focusable = this.getFocusable();
+    if (focusable.length === 0) {
+      event.preventDefault();
+      return;
+    }
+    const first = focusable[0];
+    const last = focusable.at(-1)!;
+    const active = document.activeElement;
+    if (event.shiftKey && (active === first || !focusable.includes(active as HTMLElement))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (active === last || !focusable.includes(active as HTMLElement))) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  private getFocusable(): HTMLElement[] {
+    const dialog = this.elementRef.nativeElement.querySelector('[role="alertdialog"]');
+    return dialog ? [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)] : [];
+  }
 
   // Computed styles
   protected readonly iconContainerClasses = computed(() => {

@@ -1,7 +1,7 @@
 import { ApplicationConfig, provideZoneChangeDetection } from '@angular/core';
 import { provideRouter, withViewTransitions, withInMemoryScrolling } from '@angular/router';
 import { provideAnimationsAsync } from '@angular/platform-browser/animations/async';
-import { provideTwConfig } from '@pegasusheavy/ngx-tailwindcss';
+import { provideTwConfig } from 'ngx-tailwindcss';
 
 import { routes } from './app.routes';
 

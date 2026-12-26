@@ -1,22 +1,22 @@
 {
-  "name": "@pegasusheavy/ngx-tailwindcss",
-  "version": "0.4.0",
+  "name": "@quinnjr/ngx-tailwindcss",
+  "version": "1.2.0",
   "description": "A highly customizable Angular component library for Tailwind CSS 4+. Build beautiful, accessible UI components with full theming support, intelligent class merging, and zero bundled CSS. Features 30+ components including buttons, cards, modals, forms, tables, and more.",
   "license": "MIT",
   "exports": {
     "./styles/theme.css": "./styles/theme.css"
   },
   "author": {
-    "name": "Pegasus Heavy Industries LLC",
-    "url": "https://pegasusheavy.github.io/ngx-tailwindcss"
+    "name": "Joseph R Quinn",
+    "url": "https://quinnjr.github.io/ngx-tailwindcss"
   },
-  "homepage": "https://pegasusheavy.github.io/ngx-tailwindcss",
+  "homepage": "https://quinnjr.github.io/ngx-tailwindcss",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/pegasusheavy/ngx-tailwindcss.git"
+    "url": "git+https://github.com/quinnjr/ngx-tailwindcss.git"
   },
   "bugs": {
-    "url": "https://github.com/pegasusheavy/ngx-tailwindcss/issues"
+    "url": "https://github.com/quinnjr/ngx-tailwindcss/issues"
   },
   "publishConfig": {
     "access": "public",
@@ -77,19 +77,25 @@
     "stepper"
   ],
   "peerDependencies": {
-    "@angular/common": "^19.0.0 || ^20.0.0 || ^21.0.0",
-    "@angular/core": "^19.0.0 || ^20.0.0 || ^21.0.0",
-    "@angular/cdk": "^19.0.0 || ^20.0.0 || ^21.0.0",
-    "@angular/forms": "^19.0.0 || ^20.0.0 || ^21.0.0",
-    "@angular/animations": "^19.0.0 || ^20.0.0 || ^21.0.0",
+    "@angular/common": "^19.0.0 || ^20.0.0 || ^21.0.0 || ^22.0.0",
+    "@angular/core": "^19.0.0 || ^20.0.0 || ^21.0.0 || ^22.0.0",
+    "@angular/cdk": "^19.0.0 || ^20.0.0 || ^21.0.0 || ^22.0.0",
+    "@angular/forms": "^19.0.0 || ^20.0.0 || ^21.0.0 || ^22.0.0",
+    "@angular/animations": "^19.0.0 || ^20.0.0 || ^21.0.0 || ^22.0.0",
+    "@angular/platform-browser": "^19.0.0 || ^20.0.0 || ^21.0.0 || ^22.0.0",
+    "rxjs": "^7.4.0",
     "@tauri-apps/api": "^2.0.0",
     "@tauri-apps/plugin-dialog": "^2.0.0",
     "@tauri-apps/plugin-notification": "^2.0.0",
     "@tauri-apps/plugin-process": "^2.0.0",
+    "@tauri-apps/plugin-store": "^2.0.0",
     "@tauri-apps/plugin-updater": "^2.0.0",
-    "electron": "^28.0.0 || ^29.0.0 || ^30.0.0 || ^31.0.0 || ^32.0.0 || ^33.0.0 || ^34.0.0 || ^35.0.0 || ^36.0.0 || ^37.0.0 || ^38.0.0 || ^39.0.0"
+    "electron": ">=28.0.0"
   },
   "peerDependenciesMeta": {
+    "@angular/cdk": {
+      "optional": true
+    },
     "@tauri-apps/api": {
       "optional": true
     },
@@ -100,6 +106,9 @@
       "optional": true
     },
     "@tauri-apps/plugin-process": {
+      "optional": true
+    },
+    "@tauri-apps/plugin-store": {
       "optional": true
     },
     "@tauri-apps/plugin-updater": {

@@ -3,24 +3,26 @@
   @if (label() || showValue()) {
     <div class="flex justify-between items-center mb-2">
       @if (label()) {
-        <label [class]="labelClasses()">{{ label() }}</label>
+        <label [for]="inputId()" [class]="labelClasses()">{{ label() }}</label>
       } @else {
         <span></span>
       }
       @if (showValue()) {
-        <span class="text-sm font-semibold text-slate-900 tabular-nums">{{ displayValue() }}</span>
+        <span class="text-sm font-semibold text-slate-900 dark:text-slate-100 tabular-nums">{{
+          displayValue()
+        }}</span>
       }
     </div>
   }
 
   <div [class]="sliderContainerClasses()">
     @if (showMinMax()) {
-      <span class="text-xs text-slate-500 mr-3 tabular-nums min-w-6">{{
+      <span class="text-xs text-slate-500 dark:text-slate-400 mr-3 tabular-nums min-w-6">{{
         valueFormat()(min())
       }}</span>
     }
 
-    <div class="relative flex-1">
+    <div class="group relative flex-1">
       <!-- Track background -->
       <div [class]="trackClasses()">
         <!-- Fill -->
@@ -50,7 +52,10 @@
       <!-- Native range input (invisible, handles interaction) -->
       <input
         type="range"
+        [id]="inputId()"
         [class]="inputClasses()"
+        [attr.aria-label]="label() || null"
+        [attr.aria-valuetext]="displayValue()"
         [min]="min()"
         [max]="max()"
         [step]="step()"
@@ -68,16 +73,17 @@
     </div>
 
     @if (showMinMax()) {
-      <span class="text-xs text-slate-500 ml-3 tabular-nums min-w-6 text-right">{{
-        valueFormat()(max())
-      }}</span>
+      <span
+        class="text-xs text-slate-500 dark:text-slate-400 ml-3 tabular-nums min-w-6 text-right"
+        >{{ valueFormat()(max()) }}</span
+      >
     }
   </div>
 
   @if (showTicks() && tickCount() > 0) {
     <div class="flex justify-between px-1 mt-1">
       @for (tick of ticks(); track $index) {
-        <span class="text-xs text-slate-400 tabular-nums">{{ tick }}</span>
+        <span class="text-xs text-slate-500 dark:text-slate-400 tabular-nums">{{ tick }}</span>
       }
     </div>
   }

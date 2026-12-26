@@ -2,10 +2,10 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
-  effect,
   forwardRef,
   input,
   numberAttribute,
+  OnDestroy,
   output,
   signal,
 } from '@angular/core';
@@ -32,12 +32,12 @@ export type EQPresetCategory = 'flat' | 'music' | 'voice' | 'instrument' | 'corr
 
 // Standard frequency bands
 const BAND_FREQUENCIES: Record<GraphicEQBandCount, number[]> = {
-  5: [60, 250, 1000, 4000, 16000],
-  10: [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000],
-  15: [25, 40, 63, 100, 160, 250, 400, 630, 1000, 1600, 2500, 4000, 6300, 10000, 16000],
+  5: [60, 250, 1000, 4000, 16_000],
+  10: [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16_000],
+  15: [25, 40, 63, 100, 160, 250, 400, 630, 1000, 1600, 2500, 4000, 6300, 10_000, 16_000],
   31: [
     20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600,
-    2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000,
+    2000, 2500, 3150, 4000, 5000, 6300, 8000, 10_000, 12_500, 16_000, 20_000,
   ],
 };
 
@@ -58,42 +58,64 @@ export const EQ_PRESETS: EQPreset[] = [
     name: 'Rock',
     description: 'Punchy midrange, enhanced bass and presence',
     category: 'music',
-    values: { 31: 4, 63: 3, 125: 2, 250: 0, 500: -1, 1000: 1, 2000: 3, 4000: 4, 8000: 3, 16000: 2 },
+    values: {
+      31: 4,
+      63: 3,
+      125: 2,
+      250: 0,
+      500: -1,
+      1000: 1,
+      2000: 3,
+      4000: 4,
+      8000: 3,
+      16_000: 2,
+    },
   },
   {
     id: 'pop',
     name: 'Pop',
     description: 'Bright and punchy with clear vocals',
     category: 'music',
-    values: { 31: 2, 63: 3, 125: 2, 250: 1, 500: 2, 1000: 3, 2000: 2, 4000: 3, 8000: 4, 16000: 3 },
+    values: { 31: 2, 63: 3, 125: 2, 250: 1, 500: 2, 1000: 3, 2000: 2, 4000: 3, 8000: 4, 16_000: 3 },
   },
   {
     id: 'jazz',
     name: 'Jazz',
     description: 'Warm and natural with smooth highs',
     category: 'music',
-    values: { 31: 2, 63: 3, 125: 2, 250: 1, 500: 0, 1000: -1, 2000: 0, 4000: 1, 8000: 2, 16000: 2 },
+    values: {
+      31: 2,
+      63: 3,
+      125: 2,
+      250: 1,
+      500: 0,
+      1000: -1,
+      2000: 0,
+      4000: 1,
+      8000: 2,
+      16_000: 2,
+    },
   },
   {
     id: 'classical',
     name: 'Classical',
     description: 'Wide dynamic range, natural balance',
     category: 'music',
-    values: { 31: 0, 63: 0, 125: 0, 250: 0, 500: 0, 1000: 0, 2000: 1, 4000: 1, 8000: 2, 16000: 1 },
+    values: { 31: 0, 63: 0, 125: 0, 250: 0, 500: 0, 1000: 0, 2000: 1, 4000: 1, 8000: 2, 16_000: 1 },
   },
   {
     id: 'electronic',
     name: 'Electronic',
     description: 'Deep bass, crisp highs',
     category: 'music',
-    values: { 31: 5, 63: 4, 125: 3, 250: 1, 500: 0, 1000: 1, 2000: 2, 4000: 3, 8000: 4, 16000: 4 },
+    values: { 31: 5, 63: 4, 125: 3, 250: 1, 500: 0, 1000: 1, 2000: 2, 4000: 3, 8000: 4, 16_000: 4 },
   },
   {
     id: 'hiphop',
     name: 'Hip-Hop',
     description: 'Heavy bass, clear mids for vocals',
     category: 'music',
-    values: { 31: 6, 63: 5, 125: 4, 250: 2, 500: 1, 1000: 2, 2000: 1, 4000: 2, 8000: 3, 16000: 2 },
+    values: { 31: 6, 63: 5, 125: 4, 250: 2, 500: 1, 1000: 2, 2000: 1, 4000: 2, 8000: 3, 16_000: 2 },
   },
   {
     id: 'metal',
@@ -110,7 +132,7 @@ export const EQ_PRESETS: EQPreset[] = [
       2000: 0,
       4000: 3,
       8000: 4,
-      16000: 3,
+      16_000: 3,
     },
   },
   {
@@ -118,21 +140,21 @@ export const EQ_PRESETS: EQPreset[] = [
     name: 'Acoustic',
     description: 'Natural warmth, detailed highs',
     category: 'music',
-    values: { 31: 1, 63: 2, 125: 2, 250: 2, 500: 1, 1000: 0, 2000: 1, 4000: 2, 8000: 3, 16000: 2 },
+    values: { 31: 1, 63: 2, 125: 2, 250: 2, 500: 1, 1000: 0, 2000: 1, 4000: 2, 8000: 3, 16_000: 2 },
   },
   {
     id: 'rnb',
     name: 'R&B',
     description: 'Smooth bass, warm mids, silky highs',
     category: 'music',
-    values: { 31: 4, 63: 4, 125: 3, 250: 2, 500: 1, 1000: 2, 2000: 2, 4000: 2, 8000: 3, 16000: 2 },
+    values: { 31: 4, 63: 4, 125: 3, 250: 2, 500: 1, 1000: 2, 2000: 2, 4000: 2, 8000: 3, 16_000: 2 },
   },
   {
     id: 'country',
     name: 'Country',
     description: 'Twangy highs, full low-mids',
     category: 'music',
-    values: { 31: 2, 63: 2, 125: 2, 250: 3, 500: 2, 1000: 1, 2000: 2, 4000: 4, 8000: 4, 16000: 3 },
+    values: { 31: 2, 63: 2, 125: 2, 250: 3, 500: 2, 1000: 1, 2000: 2, 4000: 4, 8000: 4, 16_000: 3 },
   },
 
   // Voice Presets
@@ -151,7 +173,7 @@ export const EQ_PRESETS: EQPreset[] = [
       2000: 4,
       4000: 3,
       8000: 2,
-      16000: 0,
+      16_000: 0,
     },
   },
   {
@@ -169,7 +191,7 @@ export const EQ_PRESETS: EQPreset[] = [
       2000: 3,
       4000: 2,
       8000: 1,
-      16000: 0,
+      16_000: 0,
     },
   },
   {
@@ -187,7 +209,7 @@ export const EQ_PRESETS: EQPreset[] = [
       2000: 4,
       4000: 3,
       8000: 2,
-      16000: 1,
+      16_000: 1,
     },
   },
   {
@@ -195,7 +217,7 @@ export const EQ_PRESETS: EQPreset[] = [
     name: 'Deep Voice',
     description: 'Enhanced bass for deeper voices',
     category: 'voice',
-    values: { 31: 2, 63: 3, 125: 3, 250: 2, 500: 1, 1000: 1, 2000: 2, 4000: 2, 8000: 1, 16000: 0 },
+    values: { 31: 2, 63: 3, 125: 3, 250: 2, 500: 1, 1000: 1, 2000: 2, 4000: 2, 8000: 1, 16_000: 0 },
   },
 
   // Instrument Presets
@@ -204,14 +226,14 @@ export const EQ_PRESETS: EQPreset[] = [
     name: 'Bass Boost',
     description: 'Enhanced low frequencies',
     category: 'instrument',
-    values: { 31: 6, 63: 5, 125: 4, 250: 2, 500: 0, 1000: 0, 2000: 0, 4000: 0, 8000: 0, 16000: 0 },
+    values: { 31: 6, 63: 5, 125: 4, 250: 2, 500: 0, 1000: 0, 2000: 0, 4000: 0, 8000: 0, 16_000: 0 },
   },
   {
     id: 'treble-boost',
     name: 'Treble Boost',
     description: 'Enhanced high frequencies',
     category: 'instrument',
-    values: { 31: 0, 63: 0, 125: 0, 250: 0, 500: 0, 1000: 1, 2000: 2, 4000: 4, 8000: 5, 16000: 6 },
+    values: { 31: 0, 63: 0, 125: 0, 250: 0, 500: 0, 1000: 1, 2000: 2, 4000: 4, 8000: 5, 16_000: 6 },
   },
   {
     id: 'mid-scoop',
@@ -228,7 +250,7 @@ export const EQ_PRESETS: EQPreset[] = [
       2000: -1,
       4000: 1,
       8000: 2,
-      16000: 3,
+      16_000: 3,
     },
   },
   {
@@ -246,7 +268,7 @@ export const EQ_PRESETS: EQPreset[] = [
       2000: -4,
       4000: -2,
       8000: 0,
-      16000: 0,
+      16_000: 0,
     },
   },
   {
@@ -254,14 +276,25 @@ export const EQ_PRESETS: EQPreset[] = [
     name: 'Guitar Presence',
     description: 'Enhanced guitar frequencies',
     category: 'instrument',
-    values: { 31: 0, 63: 1, 125: 2, 250: 3, 500: 2, 1000: 2, 2000: 3, 4000: 4, 8000: 3, 16000: 1 },
+    values: { 31: 0, 63: 1, 125: 2, 250: 3, 500: 2, 1000: 2, 2000: 3, 4000: 4, 8000: 3, 16_000: 1 },
   },
   {
     id: 'drums',
     name: 'Drums',
     description: 'Punchy kick and crisp cymbals',
     category: 'instrument',
-    values: { 31: 4, 63: 3, 125: 2, 250: 0, 500: -1, 1000: 0, 2000: 1, 4000: 2, 8000: 4, 16000: 3 },
+    values: {
+      31: 4,
+      63: 3,
+      125: 2,
+      250: 0,
+      500: -1,
+      1000: 0,
+      2000: 1,
+      4000: 2,
+      8000: 4,
+      16_000: 3,
+    },
   },
 
   // Correction Presets
@@ -270,21 +303,21 @@ export const EQ_PRESETS: EQPreset[] = [
     name: 'Loudness',
     description: 'Fletcher-Munson compensation for low volume',
     category: 'correction',
-    values: { 31: 6, 63: 5, 125: 3, 250: 1, 500: 0, 1000: 0, 2000: 0, 4000: 1, 8000: 3, 16000: 5 },
+    values: { 31: 6, 63: 5, 125: 3, 250: 1, 500: 0, 1000: 0, 2000: 0, 4000: 1, 8000: 3, 16_000: 5 },
   },
   {
     id: 'small-speakers',
     name: 'Small Speakers',
     description: 'Compensation for tiny speakers',
     category: 'correction',
-    values: { 31: 5, 63: 4, 125: 3, 250: 2, 500: 1, 1000: 0, 2000: 0, 4000: 1, 8000: 2, 16000: 2 },
+    values: { 31: 5, 63: 4, 125: 3, 250: 2, 500: 1, 1000: 0, 2000: 0, 4000: 1, 8000: 2, 16_000: 2 },
   },
   {
     id: 'laptop',
     name: 'Laptop',
     description: 'Optimized for laptop speakers',
     category: 'correction',
-    values: { 31: 4, 63: 3, 125: 3, 250: 2, 500: 1, 1000: 0, 2000: 1, 4000: 2, 8000: 2, 16000: 1 },
+    values: { 31: 4, 63: 3, 125: 3, 250: 2, 500: 1, 1000: 0, 2000: 1, 4000: 2, 8000: 2, 16_000: 1 },
   },
   {
     id: 'headphones',
@@ -301,7 +334,7 @@ export const EQ_PRESETS: EQPreset[] = [
       2000: -1,
       4000: -1,
       8000: 0,
-      16000: 0,
+      16_000: 0,
     },
   },
   {
@@ -319,7 +352,7 @@ export const EQ_PRESETS: EQPreset[] = [
       2000: -2,
       4000: -4,
       8000: -3,
-      16000: -2,
+      16_000: -2,
     },
   },
 ];
@@ -341,7 +374,7 @@ export const EQ_PRESETS: EQPreset[] = [
     class: 'block',
   },
 })
-export class TwGraphicEQComponent implements ControlValueAccessor {
+export class TwGraphicEQComponent implements ControlValueAccessor, OnDestroy {
   readonly bandCount = input<GraphicEQBandCount>(10);
   readonly minGain = input(-12, { transform: numberAttribute });
   readonly maxGain = input(12, { transform: numberAttribute });
@@ -370,6 +403,11 @@ export class TwGraphicEQComponent implements ControlValueAccessor {
   readonly presetApplied = output<EQPreset>();
   readonly presetSaved = output<EQPreset>();
 
+  /** Disabled state set through the forms API (setDisabledState) */
+  private readonly formDisabled = signal(false);
+  /** Effective disabled state: the `disabled` input or a disabled form control */
+  protected readonly isDisabled = computed(() => this.disabled() || this.formDisabled());
+
   protected readonly bandValues = signal<number[]>([]);
   protected readonly draggingBand = signal<number | null>(null);
   protected readonly currentPreset = signal<EQPreset | null>(null);
@@ -381,6 +419,12 @@ export class TwGraphicEQComponent implements ControlValueAccessor {
 
   private onChange: (value: EQBandValue[]) => void = () => {};
   private onTouched: () => void = () => {};
+  private dragController: AbortController | null = null;
+
+  ngOnDestroy(): void {
+    this.dragController?.abort();
+    this.dragController = null;
+  }
 
   protected readonly frequencies = computed(() => {
     return BAND_FREQUENCIES[this.bandCount()];
@@ -414,16 +458,29 @@ export class TwGraphicEQComponent implements ControlValueAccessor {
   // Presets grouped by category
   protected readonly presetsByCategory = computed(() => {
     const presets = this.filteredPresets();
+    const enabled = this.presetCategories();
     const grouped = new Map<EQPresetCategory, EQPreset[]>();
 
     for (const preset of presets) {
-      const category = preset.category || 'custom';
+      // Custom presets admitted via the "custom" category but tagged with a
+      // disabled category have no section of their own: list them under Custom
+      const category =
+        preset.category && enabled.includes(preset.category) ? preset.category : 'custom';
       const list = grouped.get(category) || [];
       list.push(preset);
       grouped.set(category, list);
     }
 
     return grouped;
+  });
+
+  // Menu sections: the enabled categories, plus "Custom" for custom presets given
+  // without a category (always available, but they had no section to appear in)
+  protected readonly menuCategories = computed(() => {
+    const categories = this.presetCategories();
+    return !categories.includes('custom') && this.presetsByCategory().has('custom')
+      ? [...categories, 'custom' as const]
+      : categories;
   });
 
   // Category display names
@@ -461,57 +518,79 @@ export class TwGraphicEQComponent implements ControlValueAccessor {
         value: string;
         curve: string;
         grid: string;
+        // Text on the fill colour (active quick preset)
+        onFill: string;
+        // Band value text for boosts / cuts
+        positive: string;
+        negative: string;
       }
     > = {
+      // Slider thumbs keep 3:1 against their track (at 0 dB the thumb is the
+      // only value indicator)
       default: {
         background: 'bg-slate-900',
-        slider: 'bg-slate-600',
+        slider: 'bg-slate-400',
         fill: 'bg-blue-500',
         track: 'bg-slate-700',
         label: 'text-slate-400',
         value: 'text-slate-300',
         curve: '#3B82F6',
         grid: '#334155',
+        onFill: 'text-white',
+        positive: 'text-green-400',
+        negative: 'text-red-400',
       },
       studio: {
         background: 'bg-slate-950',
         slider: 'bg-slate-500',
         fill: 'bg-green-500',
         track: 'bg-slate-800',
-        label: 'text-slate-500',
+        label: 'text-slate-400',
         value: 'text-green-400',
         curve: '#22C55E',
         grid: '#1E293B',
+        onFill: 'text-black',
+        positive: 'text-green-400',
+        negative: 'text-red-400',
       },
       minimal: {
         background: 'bg-white dark:bg-slate-900',
-        slider: 'bg-slate-400 dark:bg-slate-500',
+        slider: 'bg-slate-500 dark:bg-slate-400',
         fill: 'bg-slate-700 dark:bg-slate-300',
         track: 'bg-slate-200 dark:bg-slate-700',
         label: 'text-slate-500 dark:text-slate-400',
         value: 'text-slate-700 dark:text-slate-300',
         curve: '#64748B',
         grid: '#E2E8F0',
+        onFill: 'text-white dark:text-slate-900',
+        positive: 'text-slate-700 dark:text-slate-300',
+        negative: 'text-slate-700 dark:text-slate-300',
       },
       neon: {
         background: 'bg-black',
-        slider: 'bg-purple-600',
+        slider: 'bg-purple-500',
         fill: 'bg-cyan-400',
         track: 'bg-slate-800',
         label: 'text-purple-400',
         value: 'text-cyan-400',
         curve: '#22D3EE',
         grid: '#581C87',
+        onFill: 'text-black',
+        positive: 'text-green-400',
+        negative: 'text-red-400',
       },
       light: {
         background: 'bg-white',
-        slider: 'bg-slate-400',
+        slider: 'bg-slate-500',
         fill: 'bg-blue-600',
         track: 'bg-slate-200',
         label: 'text-slate-600',
         value: 'text-slate-800',
         curve: '#2563EB',
         grid: '#E2E8F0',
+        onFill: 'text-white',
+        positive: 'text-green-700',
+        negative: 'text-red-700',
       },
       highContrast: {
         background: 'bg-black',
@@ -522,6 +601,9 @@ export class TwGraphicEQComponent implements ControlValueAccessor {
         value: 'text-yellow-400',
         curve: '#FFFF00',
         grid: '#FFFFFF',
+        onFill: 'text-black',
+        positive: 'text-green-400',
+        negative: 'text-red-400',
       },
     };
 
@@ -530,7 +612,7 @@ export class TwGraphicEQComponent implements ControlValueAccessor {
 
   protected readonly containerClasses = computed(() => {
     const base = 'rounded-xl p-4';
-    const disabled = this.disabled() ? 'opacity-50 pointer-events-none' : '';
+    const disabled = this.isDisabled() ? 'opacity-50 pointer-events-none' : '';
     return [base, this.colors().background, disabled, this.classOverride()]
       .filter(Boolean)
       .join(' ');
@@ -538,20 +620,18 @@ export class TwGraphicEQComponent implements ControlValueAccessor {
 
   protected readonly curvePath = computed(() => {
     const bands = this.bands();
-    const height = this.sliderHeight();
-    const minGain = this.minGain();
-    const maxGain = this.maxGain();
     const bandWidth = 100 / bands.length;
+    // Anchor the ends on the 0 dB line, which is only the vertical middle for
+    // symmetric gain ranges
+    const zeroY = this.zeroLineY();
 
-    const points = bands.map((band, i) => {
-      const x = (i + 0.5) * bandWidth;
-      const normalizedGain = (band.gain - minGain) / (maxGain - minGain);
-      const y = (1 - normalizedGain) * height;
-      return { x, y };
-    });
+    const points = bands.map((band, i) => ({
+      x: (i + 0.5) * bandWidth,
+      y: this.gainToY(band.gain),
+    }));
 
     // Create smooth curve using bezier
-    let path = `M 0 ${height / 2}`;
+    let path = `M 0 ${zeroY}`;
 
     for (let i = 0; i < points.length; i++) {
       if (i === 0) {
@@ -567,70 +647,124 @@ export class TwGraphicEQComponent implements ControlValueAccessor {
       }
     }
 
-    path += ` L 100 ${height / 2}`;
+    path += ` L 100 ${zeroY}`;
     return path;
   });
 
   protected onBandMouseDown(event: MouseEvent, bandIndex: number): void {
-    if (!this.interactive() || this.disabled()) return;
+    if (!this.interactive() || this.isDisabled()) return;
     this.draggingBand.set(bandIndex);
-    this.updateBandFromEvent(event, bandIndex);
+
+    // Capture the track rect once for the whole gesture
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    this.updateBandValue(bandIndex, event.clientY - rect.top, rect.height);
 
     const onMove = (e: MouseEvent) => {
       if (this.draggingBand() !== null) {
-        this.updateBandFromEvent(e, this.draggingBand()!);
+        this.updateBandValue(this.draggingBand()!, e.clientY - rect.top, rect.height);
       }
     };
 
     const onUp = () => {
       this.draggingBand.set(null);
       this.onTouched();
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup', onUp);
+      this.dragController?.abort();
+      this.dragController = null;
     };
 
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
+    this.dragController?.abort();
+    this.dragController = new AbortController();
+    const { signal: abortSignal } = this.dragController;
+    document.addEventListener('mousemove', onMove, { signal: abortSignal });
+    document.addEventListener('mouseup', onUp, { signal: abortSignal });
     event.preventDefault();
   }
 
   protected onBandTouchStart(event: TouchEvent, bandIndex: number): void {
-    if (!this.interactive() || this.disabled()) return;
+    if (!this.interactive() || this.isDisabled()) return;
     this.draggingBand.set(bandIndex);
+
+    // Capture the track rect once for the whole gesture
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
     const touch = event.touches[0];
-    this.updateBandFromTouch(touch, bandIndex);
+    this.updateBandValue(bandIndex, touch.clientY - rect.top, rect.height);
 
     const onMove = (e: TouchEvent) => {
       if (this.draggingBand() !== null && e.touches[0]) {
-        this.updateBandFromTouch(e.touches[0], this.draggingBand()!);
+        this.updateBandValue(this.draggingBand()!, e.touches[0].clientY - rect.top, rect.height);
       }
     };
 
     const onEnd = () => {
       this.draggingBand.set(null);
       this.onTouched();
-      document.removeEventListener('touchmove', onMove);
-      document.removeEventListener('touchend', onEnd);
+      this.dragController?.abort();
+      this.dragController = null;
     };
 
-    document.addEventListener('touchmove', onMove);
-    document.addEventListener('touchend', onEnd);
+    this.dragController?.abort();
+    this.dragController = new AbortController();
+    const { signal: abortSignal } = this.dragController;
+    document.addEventListener('touchmove', onMove, { signal: abortSignal });
+    document.addEventListener('touchend', onEnd, { signal: abortSignal });
     event.preventDefault();
   }
 
-  private updateBandFromEvent(event: MouseEvent, bandIndex: number): void {
-    const target = event.currentTarget as HTMLElement;
-    const rect = target.getBoundingClientRect();
-    const y = event.clientY - rect.top;
-    this.updateBandValue(bandIndex, y, rect.height);
-  }
+  // Keyboard control for a focused band slider
+  protected onBandKeydown(event: KeyboardEvent, bandIndex: number): void {
+    if (!this.interactive() || this.isDisabled()) return;
 
-  private updateBandFromTouch(touch: Touch, bandIndex: number): void {
-    const target = document.querySelector(`[data-band="${bandIndex}"]`) as HTMLElement;
-    if (!target) return;
-    const rect = target.getBoundingClientRect();
-    const y = touch.clientY - rect.top;
-    this.updateBandValue(bandIndex, y, rect.height);
+    const step = this.step();
+    const largeStep = step * 4;
+    const current = this.bandValues()[bandIndex] ?? 0;
+    let gain: number;
+
+    switch (event.key) {
+      case 'ArrowUp':
+      case 'ArrowRight': {
+        gain = current + step;
+        break;
+      }
+      case 'ArrowDown':
+      case 'ArrowLeft': {
+        gain = current - step;
+        break;
+      }
+      case 'PageUp': {
+        gain = current + largeStep;
+        break;
+      }
+      case 'PageDown': {
+        gain = current - largeStep;
+        break;
+      }
+      case 'Home': {
+        gain = this.minGain();
+        break;
+      }
+      case 'End': {
+        gain = this.maxGain();
+        break;
+      }
+      default: {
+        return;
+      }
+    }
+
+    event.preventDefault();
+    gain = Math.max(this.minGain(), Math.min(this.maxGain(), gain));
+    this.clearPresetIfEdited(bandIndex, gain);
+
+    this.bandValues.update(values => {
+      const newValues = [...values];
+      newValues[bandIndex] = gain;
+      return newValues;
+    });
+
+    const freq = this.frequencies()[bandIndex];
+    this.bandChange.emit({ frequency: freq, gain });
+    this.emitValues();
+    this.onTouched();
   }
 
   private updateBandValue(bandIndex: number, y: number, height: number): void {
@@ -642,6 +776,7 @@ export class TwGraphicEQComponent implements ControlValueAccessor {
     let gain = minGain + percentage * (maxGain - minGain);
     gain = Math.round(gain / step) * step;
     gain = Math.max(minGain, Math.min(maxGain, gain));
+    this.clearPresetIfEdited(bandIndex, gain);
 
     this.bandValues.update(values => {
       const newValues = [...values];
@@ -654,6 +789,16 @@ export class TwGraphicEQComponent implements ControlValueAccessor {
     this.emitValues();
   }
 
+  /**
+   * A manual band edit means the values no longer match the applied preset:
+   * stop showing it as the current/pressed preset.
+   */
+  private clearPresetIfEdited(bandIndex: number, gain: number): void {
+    if ((this.bandValues()[bandIndex] ?? 0) !== gain) {
+      this.currentPreset.set(null);
+    }
+  }
+
   private emitValues(): void {
     const values = this.bands().map(b => ({ frequency: b.frequency, gain: b.gain }));
     this.onChange(values);
@@ -661,18 +806,41 @@ export class TwGraphicEQComponent implements ControlValueAccessor {
   }
 
   protected resetBand(bandIndex: number): void {
+    if (!this.interactive() || this.isDisabled()) return;
+    this.clearPresetIfEdited(bandIndex, 0);
     this.bandValues.update(values => {
       const newValues = [...values];
       newValues[bandIndex] = 0;
       return newValues;
     });
+    this.bandChange.emit({ frequency: this.frequencies()[bandIndex], gain: 0 });
     this.emitValues();
+    this.onTouched();
   }
 
   protected resetAll(): void {
     this.bandValues.set(this.frequencies().map(() => 0));
     this.currentPreset.set(EQ_PRESETS[0]); // Flat preset
     this.emitValues();
+    this.onTouched();
+  }
+
+  /**
+   * A preset chosen by the user also marks the control as touched, which commits
+   * the new values of `updateOn: 'blur'` form controls.
+   */
+  protected onPresetClick(preset: EQPreset): void {
+    this.applyPreset(preset);
+    this.onTouched();
+  }
+
+  /**
+   * A preset chosen from the menu closes it, removing the focused menu item: return
+   * focus to the Presets toggle instead of dropping it to the page body.
+   */
+  protected onPresetMenuSelect(preset: EQPreset, toggle: HTMLElement): void {
+    this.onPresetClick(preset);
+    toggle.focus();
   }
 
   // Preset methods
@@ -687,7 +855,9 @@ export class TwGraphicEQComponent implements ControlValueAccessor {
         Math.abs(curr - freq) < Math.abs(prev - freq) ? curr : prev
       );
 
-      return preset.values[closest] ?? 0;
+      // Built-in presets go up to ±6 dB: keep them inside a narrower configured range
+      const gain = preset.values[closest] ?? 0;
+      return Math.max(this.minGain(), Math.min(this.maxGain(), gain));
     });
 
     this.bandValues.set(values);
@@ -735,9 +905,16 @@ export class TwGraphicEQComponent implements ControlValueAccessor {
     this.showPresetMenu.set(false);
   }
 
+  // Escape closes an open preset menu and returns focus to its toggle
+  protected onPresetMenuEscape(toggle: HTMLElement): void {
+    if (!this.showPresetMenu()) return;
+    this.closePresetMenu();
+    toggle.focus();
+  }
+
   protected onPresetSearch(event: Event): void {
-    const input = event.target as HTMLInputElement;
-    this.presetSearchQuery.set(input.value);
+    const inputElement = event.target as HTMLInputElement;
+    this.presetSearchQuery.set(inputElement.value);
   }
 
   // Check if current values match a preset
@@ -752,26 +929,39 @@ export class TwGraphicEQComponent implements ControlValueAccessor {
       .filter((p): p is EQPreset => p !== undefined);
   });
 
-  protected getBandFillHeight(gain: number): string {
+  /** Y offset (px) of a gain on the slider track, using the same linear scale as the thumb */
+  private gainToY(gain: number): number {
     const minGain = this.minGain();
     const maxGain = this.maxGain();
-    const height = this.sliderHeight();
+    const range = maxGain - minGain;
+    if (range <= 0) return this.sliderHeight() / 2;
+    const normalized = Math.max(0, Math.min(1, (gain - minGain) / range));
+    return (1 - normalized) * this.sliderHeight();
+  }
 
-    if (gain >= 0) {
-      const percentage = gain / maxGain;
-      return `${percentage * (height / 2)}px`;
-    } else {
-      const percentage = Math.abs(gain) / Math.abs(minGain);
-      return `${percentage * (height / 2)}px`;
-    }
+  /**
+   * Gain scale labels at the top, quarter, middle, three-quarter and bottom
+   * positions of the track (matching the grid lines), derived from the actual
+   * min/max gain rather than assuming a ±12 dB range.
+   */
+  protected readonly gainScaleLabels = computed(() => {
+    const maxGain = this.maxGain();
+    const range = maxGain - this.minGain();
+    return [0, 0.25, 0.5, 0.75, 1].map(fraction => {
+      const gain = Math.round((maxGain - fraction * range) * 10) / 10;
+      return gain > 0 ? `+${gain}` : `${gain}`;
+    });
+  });
+
+  /** Y offset (px) of the 0 dB line (not necessarily the middle for asymmetric ranges) */
+  protected readonly zeroLineY = computed(() => this.gainToY(0));
+
+  protected getBandFillHeight(gain: number): string {
+    return `${Math.abs(this.gainToY(gain) - this.gainToY(0))}px`;
   }
 
   protected getBandFillPosition(gain: number): string {
-    const height = this.sliderHeight();
-    if (gain >= 0) {
-      return `${height / 2 - (gain / this.maxGain()) * (height / 2)}px`;
-    }
-    return `${height / 2}px`;
+    return `${Math.min(this.gainToY(gain), this.gainToY(0))}px`;
   }
 
   private formatFrequency(freq: number): string {
@@ -783,15 +973,14 @@ export class TwGraphicEQComponent implements ControlValueAccessor {
 
   // ControlValueAccessor
   writeValue(value: EQBandValue[] | null): void {
-    if (value) {
-      const gains = this.frequencies().map(freq => {
-        const band = value.find(b => b.frequency === freq);
-        return band?.gain ?? 0;
-      });
-      this.bandValues.set(gains);
-    } else {
-      this.bandValues.set(this.frequencies().map(() => 0));
+    const gains = this.frequencies().map(freq => value?.find(b => b.frequency === freq)?.gain ?? 0);
+    // New values from the form (e.g. reset/setValue) no longer match the
+    // applied preset: stop showing it as the current/pressed preset
+    const current = this.bandValues();
+    if (gains.some((gain, i) => gain !== (current[i] ?? 0))) {
+      this.currentPreset.set(null);
     }
+    this.bandValues.set(gains);
   }
 
   registerOnChange(fn: (value: EQBandValue[]) => void): void {
@@ -803,6 +992,12 @@ export class TwGraphicEQComponent implements ControlValueAccessor {
   }
 
   setDisabledState(isDisabled: boolean): void {
-    // Handled via input
+    this.formDisabled.set(isDisabled);
+    if (isDisabled) {
+      this.dragController?.abort();
+      this.dragController = null;
+      this.draggingBand.set(null);
+      this.showPresetMenu.set(false);
+    }
   }
 }

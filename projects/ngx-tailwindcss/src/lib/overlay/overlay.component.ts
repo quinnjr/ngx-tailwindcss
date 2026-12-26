@@ -1,6 +1,20 @@
-import { Component, EventEmitter, HostListener, Input, Output } from '@angular/core';
-import { CommonModule } from '@angular/common';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  HostListener,
+  inject,
+  input,
+  OnDestroy,
+  output,
+  PLATFORM_ID,
+} from '@angular/core';
+import { CommonModule, DOCUMENT, isPlatformBrowser } from '@angular/common';
+import { twClassValue } from '../core/class-value';
 import { TwClassService } from '../core/tw-class.service';
+import { pushEscapeLayer, removeEscapeLayer, shouldHandleEscape } from './escape-layer-stack';
+import { lockBodyScroll, unlockBodyScroll } from './scroll-lock';
 
 export type OverlayBlur = 'none' | 'sm' | 'md' | 'lg';
 export type OverlayOpacity = 'light' | 'medium' | 'dark' | 'solid';
@@ -44,15 +58,8 @@ const OPACITY_CLASSES: Record<OverlayOpacity, string> = {
   selector: 'tw-overlay',
   standalone: true,
   imports: [CommonModule],
-  template: `
-    @if (visible) {
-      <div [class]="overlayClasses()" (click)="onOverlayClick($event)" [@.disabled]="!animate">
-        <div class="relative z-10" (click)="$event.stopPropagation()">
-          <ng-content></ng-content>
-        </div>
-      </div>
-    }
-  `,
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  templateUrl: './overlay.component.html',
   styles: [
     `
       :host {
@@ -61,63 +68,109 @@ const OPACITY_CLASSES: Record<OverlayOpacity, string> = {
     `,
   ],
 })
-export class TwOverlayComponent {
+export class TwOverlayComponent implements OnDestroy {
+  private readonly twClass = inject(TwClassService);
+  private readonly document = inject(DOCUMENT);
+  private readonly platformId = inject(PLATFORM_ID);
+
   /** Whether the overlay is visible */
-  @Input() visible = false;
+  readonly visible = input(false);
 
   /** Whether clicking the overlay closes it */
-  @Input() closeOnClick = true;
+  readonly closeOnClick = input(true);
 
   /** Whether pressing Escape closes the overlay */
-  @Input() closeOnEscape = true;
+  readonly closeOnEscape = input(true);
 
   /** Blur intensity */
-  @Input() blur: OverlayBlur = 'none';
+  readonly blur = input<OverlayBlur>('none');
 
   /** Opacity level */
-  @Input() opacity: OverlayOpacity = 'medium';
+  readonly opacity = input<OverlayOpacity>('medium');
 
   /** Whether to center content */
-  @Input() centered = true;
+  readonly centered = input(true);
 
   /** Whether to lock body scroll when visible */
-  @Input() lockScroll = true;
+  readonly lockScroll = input(true);
 
   /** Whether to animate transitions */
-  @Input() animate = true;
+  readonly animate = input(true);
 
   /** Z-index of the overlay */
-  @Input() zIndex = 50;
+  readonly zIndex = input(50);
 
   /** Additional CSS classes */
-  @Input() class = '';
+  readonly class = input('', { transform: twClassValue });
 
   /** Emits when overlay should close */
-  @Output() close = new EventEmitter<void>();
+  readonly close = output();
 
-  constructor(private readonly twClass: TwClassService) {}
+  constructor() {
+    // Visible overlays join the shared layer stack; only the topmost reacts to Escape
+    effect(() => {
+      if (this.visible()) {
+        pushEscapeLayer(this);
+      } else {
+        removeEscapeLayer(this);
+      }
+    });
 
-  @HostListener('document:keydown.escape')
-  onEscapeKey(): void {
-    if (this.visible && this.closeOnEscape) {
-      this.close.emit();
+    // Lock/unlock body scroll while visible when lockScroll is enabled
+    effect(() => {
+      const shouldLock = this.visible() && this.lockScroll();
+
+      if (!isPlatformBrowser(this.platformId)) return;
+
+      // Shared with other modal layers: the page unlocks once the last of them closes
+      if (shouldLock) {
+        lockBodyScroll(this.document, this);
+      } else {
+        unlockBodyScroll(this.document, this);
+      }
+    });
+  }
+
+  ngOnDestroy(): void {
+    removeEscapeLayer(this);
+    if (isPlatformBrowser(this.platformId)) {
+      unlockBodyScroll(this.document, this);
     }
   }
 
-  protected overlayClasses(): string {
+  @HostListener('document:keydown.escape', ['$event'])
+  onEscapeKey(event?: Event): void {
+    if (!this.visible() || !this.closeOnEscape()) return;
+    // Only the topmost open layer closes, and not when content inside already handled it
+    if (event && !shouldHandleEscape(this, event)) return;
+    event?.preventDefault();
+    this.close.emit();
+  }
+
+  protected readonly overlayClasses = computed(() => {
     return this.twClass.merge(
       'fixed inset-0',
-      BLUR_CLASSES[this.blur],
-      OPACITY_CLASSES[this.opacity],
-      this.centered ? 'flex items-center justify-center' : '',
-      this.animate ? 'transition-opacity duration-200' : '',
-      `z-[${this.zIndex}]`,
-      this.class
+      BLUR_CLASSES[this.blur()],
+      OPACITY_CLASSES[this.opacity()],
+      this.centered() ? 'flex items-center justify-center' : '',
+      this.animate() ? 'transition-opacity duration-200' : '',
+      this.class()
     );
+  });
+
+  /** Whether the current pointer press started on the overlay itself (not its content) */
+  private pointerDownOnOverlay = false;
+
+  protected onOverlayPointerDown(event: Event): void {
+    this.pointerDownOnOverlay = event.target === event.currentTarget;
   }
 
   protected onOverlayClick(event: MouseEvent): void {
-    if (this.closeOnClick && event.target === event.currentTarget) {
+    const startedOnOverlay = this.pointerDownOnOverlay;
+    this.pointerDownOnOverlay = false;
+    // A press inside the content released over the overlay dispatches its click on
+    // the overlay (the common ancestor): only close when both ends hit the overlay
+    if (this.closeOnClick() && startedOnOverlay && event.target === event.currentTarget) {
       this.close.emit();
     }
   }

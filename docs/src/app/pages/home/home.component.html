@@ -5,7 +5,8 @@
   </div>
   <div class="relative">
     <div class="flex items-center gap-2 mb-4">
-      <tw-badge variant="info" badgeStyle="soft" [pill]="true">v0.1.0</tw-badge>
+      <!-- Keep in sync with the library version in projects/ngx-tailwindcss/package.json (a build-time source would be better) -->
+      <tw-badge variant="info" badgeStyle="soft" [pill]="true">v1.0.1</tw-badge>
       <tw-badge variant="success" badgeStyle="soft" [pill]="true">
         <app-icon name="rocket" size="xs" class="mr-1"></app-icon>
         Tailwind CSS 4+
@@ -24,7 +25,7 @@
         Get Started
       </tw-button>
       <a
-        href="https://github.com/PegasusHeavyIndustries/ngx-tailwindcss"
+        href="https://github.com/quinnjr/ngx-tailwindcss"
         target="_blank"
         rel="noopener noreferrer">
         <tw-button variant="outline" size="lg" classOverride="bg-transparent border-white/60 text-white hover:bg-white/10 hover:border-white focus-visible:ring-white">
@@ -41,7 +42,7 @@
   @for (feature of features; track feature.title) {
     <tw-card variant="outlined" [hoverable]="true">
       <tw-card-body>
-        <div class="w-12 h-12 rounded-xl bg-slate-100 flex items-center justify-center mb-4">
+        <div class="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-700 flex items-center justify-center mb-4">
           <app-icon [name]="feature.icon" size="lg" [class]="feature.iconColor"></app-icon>
         </div>
         <h3 class="text-lg font-semibold text-slate-900 dark:text-slate-100 mb-2">{{ feature.title }}</h3>
@@ -53,11 +54,11 @@
 
 <!-- Quick Start -->
 <div class="mb-12">
-  <h2 class="text-2xl font-bold text-slate-900 mb-4">
+  <h2 class="text-2xl font-bold text-slate-900 dark:text-slate-100 mb-4">
     <app-icon name="code" size="md" class="mr-2 text-slate-400"></app-icon>
     Quick Start
   </h2>
-  <div class="rounded-xl border border-slate-200 overflow-hidden">
+  <div class="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
     <div class="bg-slate-900 p-6">
       <div class="flex items-center gap-2 mb-4">
         <div class="w-3 h-3 rounded-full bg-rose-500"></div>
@@ -71,16 +72,16 @@
 
 <!-- Components Preview -->
 <div class="mb-12">
-  <h2 class="text-2xl font-bold text-slate-900 mb-4">Components</h2>
+  <h2 class="text-2xl font-bold text-slate-900 dark:text-slate-100 mb-4">Components</h2>
   <div class="grid md:grid-cols-2 lg:grid-cols-4 gap-4">
     @for (component of components; track component.name) {
       <a [routerLink]="component.path" class="group">
         <tw-card variant="outlined" [hoverable]="true" [clickable]="true">
           <tw-card-body class="text-center">
-            <div class="w-12 h-12 rounded-xl bg-slate-100 flex items-center justify-center mb-3 mx-auto group-hover:scale-110 transition-transform">
+            <div class="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-700 flex items-center justify-center mb-3 mx-auto group-hover:scale-110 transition-transform">
               <app-icon [name]="component.icon" size="lg" [class]="component.iconColor"></app-icon>
             </div>
-            <h3 class="font-semibold text-slate-900 group-hover:text-blue-600 transition-colors">
+            <h3 class="font-semibold text-slate-900 dark:text-slate-100 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
               {{ component.name }}
             </h3>
           </tw-card-body>

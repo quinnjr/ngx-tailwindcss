@@ -8,6 +8,7 @@ import {
   inject,
   input,
   numberAttribute,
+  OnDestroy,
   output,
   signal,
   ViewChild,
@@ -25,7 +26,7 @@ export type PanControlSize = 'sm' | 'md' | 'lg';
  * @example
  * ```html
  * <tw-pan-control [(ngModel)]="panValue"></tw-pan-control>
- * <tw-pan-control variant="slider" [value]="pan"></tw-pan-control>
+ * <tw-pan-control variant="knob" [(ngModel)]="pan" (valueChange)="onPan($event)"></tw-pan-control>
  * <tw-pan-control variant="stereo-width" [(ngModel)]="width"></tw-pan-control>
  * ```
  */
@@ -44,15 +45,26 @@ export type PanControlSize = 'sm' | 'md' | 'lg';
   ],
   host: {
     class: 'inline-block',
+    // The stereo-width variant uses a native range input with its own
+    // slider semantics, so the host only acts as a slider otherwise.
+    '[attr.role]': 'variant() === "stereo-width" ? null : "slider"',
+    '[attr.tabindex]': 'variant() === "stereo-width" || isDisabled() ? -1 : 0',
+    '[attr.aria-valuemin]': 'variant() === "stereo-width" ? null : min()',
+    '[attr.aria-valuemax]': 'variant() === "stereo-width" ? null : max()',
+    '[attr.aria-valuenow]': 'variant() === "stereo-width" ? null : internalValue()',
+    '[attr.aria-valuetext]': 'variant() === "stereo-width" ? null : displayValue()',
+    '[attr.aria-label]': 'variant() === "stereo-width" ? null : label() || "Pan"',
+    '[attr.aria-orientation]': 'variant() === "stereo-width" ? null : "horizontal"',
+    '[attr.aria-disabled]': 'variant() === "stereo-width" ? null : isDisabled()',
   },
 })
-export class TwPanControlComponent implements ControlValueAccessor {
+export class TwPanControlComponent implements ControlValueAccessor, OnDestroy {
   private readonly twClass = inject(TwClassService);
 
   // Expose Math for template
   protected readonly Math = Math;
 
-  @ViewChild('track') private trackRef!: ElementRef<HTMLDivElement>;
+  @ViewChild('track') private readonly trackRef!: ElementRef<HTMLDivElement>;
 
   public readonly variant = input<PanControlVariant>('slider');
   public readonly size = input<PanControlSize>('md');
@@ -73,8 +85,19 @@ export class TwPanControlComponent implements ControlValueAccessor {
   protected readonly internalValue = signal(0);
   protected readonly isDragging = signal(false);
 
+  // Disabled state set imperatively via setDisabledState (forms API)
+  private readonly cvaDisabled = signal(false);
+  protected readonly isDisabled = computed(() => this.disabled() || this.cvaDisabled());
+
   private onChange: (value: number) => void = () => {};
   private onTouched: () => void = () => {};
+  private dragController: AbortController | null = null;
+  private dragRect: DOMRect | null = null;
+
+  ngOnDestroy(): void {
+    this.dragController?.abort();
+    this.dragController = null;
+  }
 
   writeValue(value: number): void {
     this.internalValue.set(value ?? 0);
@@ -86,6 +109,10 @@ export class TwPanControlComponent implements ControlValueAccessor {
 
   registerOnTouched(fn: () => void): void {
     this.onTouched = fn;
+  }
+
+  setDisabledState(isDisabled: boolean): void {
+    this.cvaDisabled.set(isDisabled);
   }
 
   // Computed classes
@@ -119,7 +146,9 @@ export class TwPanControlComponent implements ControlValueAccessor {
       md: 'w-14 h-14',
       lg: 'w-18 h-18',
     };
-    return this.twClass.merge('relative', sizeClasses[this.size()]);
+    // Disabled must show: the knob otherwise looked (and pointed) exactly as when enabled
+    const state = this.isDisabled() ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer';
+    return this.twClass.merge('relative select-none', sizeClasses[this.size()], state);
   });
 
   // Thumb position (0-100%)
@@ -140,12 +169,11 @@ export class TwPanControlComponent implements ControlValueAccessor {
         left: `${position}%`,
         width: `${center - position}%`,
       };
-    } else {
-      return {
-        left: '50%',
-        width: `${position - center}%`,
-      };
     }
+    return {
+      left: '50%',
+      width: `${position - center}%`,
+    };
   });
 
   // Knob rotation (-135 to 135 degrees)
@@ -197,38 +225,103 @@ export class TwPanControlComponent implements ControlValueAccessor {
   // Event handlers
   @HostListener('mousedown', ['$event'])
   onMouseDown(event: MouseEvent): void {
-    if (this.disabled() || this.variant() === 'knob') return;
+    // Knob drags are handled by onKnobDrag; stereo-width uses its native 0-100 range input
+    if (this.isDisabled() || this.variant() !== 'slider') return;
+    // Only presses on the slider area (track, thumb, ticks) set a value: presses on
+    // the label, L/R badges or value readout must not jump the pan position
+    const sliderArea = this.trackRef?.nativeElement?.parentElement;
+    if (sliderArea && !sliderArea.contains(event.target as Node | null)) return;
     this.isDragging.set(true);
+
+    // Capture the track rect once for the whole gesture
+    this.dragRect = this.trackRef?.nativeElement?.getBoundingClientRect() ?? null;
     this.updateValueFromMouseEvent(event);
-    document.addEventListener('mousemove', this.onMouseMove);
-    document.addEventListener('mouseup', this.onMouseUp);
+
+    this.dragController?.abort();
+    this.dragController = new AbortController();
+    const { signal: abortSignal } = this.dragController;
+    document.addEventListener('mousemove', this.onMouseMove, { signal: abortSignal });
+    document.addEventListener('mouseup', this.onMouseUp, { signal: abortSignal });
     this.onTouched();
   }
 
   @HostListener('dblclick')
   onDoubleClick(): void {
-    if (this.disabled()) return;
+    if (this.isDisabled()) return;
     this.setValue(0);
+    // Commit for updateOn: 'blur' forms (the press already marked the control touched)
+    this.onTouched();
   }
 
-  private onMouseMove = (event: MouseEvent): void => {
+  @HostListener('keydown', ['$event'])
+  onKeyDown(event: KeyboardEvent): void {
+    // stereo-width keys are handled natively by its 0-100 range input
+    if (this.isDisabled() || this.variant() === 'stereo-width') return;
+
+    const step = this.step();
+    const largeStep = step * 10;
+    const current = this.internalValue();
+    let newValue: number;
+
+    switch (event.key) {
+      case 'ArrowUp':
+      case 'ArrowRight': {
+        newValue = current + step;
+        break;
+      }
+      case 'ArrowDown':
+      case 'ArrowLeft': {
+        newValue = current - step;
+        break;
+      }
+      case 'PageUp': {
+        newValue = current + largeStep;
+        break;
+      }
+      case 'PageDown': {
+        newValue = current - largeStep;
+        break;
+      }
+      case 'Home': {
+        newValue = this.min();
+        break;
+      }
+      case 'End': {
+        newValue = this.max();
+        break;
+      }
+      default: {
+        return;
+      }
+    }
+
+    event.preventDefault();
+    // No center detent for keyboard steps, otherwise small steps could never leave center
+    this.setValue(newValue, false);
+    this.onTouched();
+  }
+
+  private readonly onMouseMove = (event: MouseEvent): void => {
     if (this.isDragging()) {
       this.updateValueFromMouseEvent(event);
     }
   };
 
-  private onMouseUp = (): void => {
+  private readonly onMouseUp = (): void => {
     if (this.isDragging()) {
       this.isDragging.set(false);
-      document.removeEventListener('mousemove', this.onMouseMove);
-      document.removeEventListener('mouseup', this.onMouseUp);
+      this.dragRect = null;
+      this.dragController?.abort();
+      this.dragController = null;
+      // Commit the dragged-to value for updateOn: 'blur' forms
+      this.onTouched();
     }
   };
 
   private updateValueFromMouseEvent(event: MouseEvent): void {
     if (!this.trackRef?.nativeElement) return;
 
-    const rect = this.trackRef.nativeElement.getBoundingClientRect();
+    const rect = this.dragRect ?? this.trackRef.nativeElement.getBoundingClientRect();
     const x = event.clientX - rect.left;
     const normalizedX = Math.max(0, Math.min(1, x / rect.width));
     const value = this.min() + normalizedX * (this.max() - this.min());
@@ -237,7 +330,7 @@ export class TwPanControlComponent implements ControlValueAccessor {
   }
 
   protected onKnobDrag(event: MouseEvent): void {
-    if (this.disabled()) return;
+    if (this.isDisabled()) return;
     event.preventDefault();
 
     const startY = event.clientY;
@@ -251,21 +344,28 @@ export class TwPanControlComponent implements ControlValueAccessor {
     };
 
     const onUp = (): void => {
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup', onUp);
+      this.dragController?.abort();
+      this.dragController = null;
+      // Commit the dragged-to value for updateOn: 'blur' forms
+      this.onTouched();
     };
 
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
+    this.dragController?.abort();
+    this.dragController = new AbortController();
+    const { signal: abortSignal } = this.dragController;
+    document.addEventListener('mousemove', onMove, { signal: abortSignal });
+    document.addEventListener('mouseup', onUp, { signal: abortSignal });
     this.onTouched();
   }
 
-  private setValue(value: number): void {
-    const stepped = Math.round(value / this.step()) * this.step();
+  private setValue(value: number, applyDetent = true): void {
+    const step = this.step();
+    const decimals = step.toString().split('.')[1]?.length ?? 0;
+    const stepped = Number((Math.round(value / step) * step).toFixed(Math.min(decimals, 20)));
     let clamped = Math.max(this.min(), Math.min(this.max(), stepped));
 
     // Apply center detent
-    if (this.centerDetent() && Math.abs(clamped) < this.detentRange()) {
+    if (applyDetent && this.centerDetent() && Math.abs(clamped) < this.detentRange()) {
       clamped = 0;
     }
 
@@ -275,11 +375,12 @@ export class TwPanControlComponent implements ControlValueAccessor {
   }
 
   protected onWidthSliderChange(event: Event): void {
-    const input = event.target as HTMLInputElement;
-    const value = parseFloat(input.value);
+    const inputElement = event.target as HTMLInputElement;
+    const value = Number.parseFloat(inputElement.value);
     this.internalValue.set(value);
     this.onChange(value);
     this.valueChange.emit(value);
+    this.onTouched();
   }
 
   // Public methods

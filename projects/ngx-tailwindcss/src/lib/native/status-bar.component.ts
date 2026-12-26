@@ -1,4 +1,4 @@
-import { Component, ChangeDetectionStrategy, input, output, computed } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { StatusBarItem } from './native.types';
 
@@ -15,63 +15,7 @@ import { StatusBarItem } from './native.types';
   selector: 'tw-status-bar',
   standalone: true,
   imports: [CommonModule],
-  template: `
-    <footer
-      class="flex items-center justify-between h-6 px-2 text-xs bg-blue-600 text-white select-none"
-      role="status"
-    >
-      <!-- Left items -->
-      <div class="flex items-center gap-2 min-w-0">
-        @for (item of leftItems(); track item.id) {
-          <ng-container
-            *ngTemplateOutlet="itemTemplate; context: { $implicit: item }"
-          ></ng-container>
-        }
-      </div>
-
-      <!-- Center items -->
-      <div class="flex items-center gap-2">
-        @for (item of centerItems(); track item.id) {
-          <ng-container
-            *ngTemplateOutlet="itemTemplate; context: { $implicit: item }"
-          ></ng-container>
-        }
-      </div>
-
-      <!-- Right items -->
-      <div class="flex items-center gap-2 min-w-0">
-        @for (item of rightItems(); track item.id) {
-          <ng-container
-            *ngTemplateOutlet="itemTemplate; context: { $implicit: item }"
-          ></ng-container>
-        }
-      </div>
-    </footer>
-
-    <!-- Item template -->
-    <ng-template #itemTemplate let-item>
-      @if (item.clickable) {
-        <button
-          type="button"
-          class="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-white/20 transition-colors truncate"
-          [attr.title]="item.tooltip"
-          (click)="onItemClick(item)"
-        >
-          @if (item.icon) {
-            <span class="flex-shrink-0">{{ item.icon }}</span>
-          }
-          <span class="truncate">{{ item.content }}</span>
-        </button>
-      } @else {
-        <span class="flex items-center gap-1 px-1.5 truncate" [attr.title]="item.tooltip">
-          @if (item.icon) {
-            <span class="flex-shrink-0">{{ item.icon }}</span>
-          }
-          <span class="truncate">{{ item.content }}</span>
-        </span>
-      }
-    </ng-template>
-  `,
+  templateUrl: './status-bar.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'tw-status-bar block',
@@ -80,10 +24,25 @@ import { StatusBarItem } from './native.types';
 export class TwStatusBarComponent {
   // Inputs
   public readonly items = input<StatusBarItem[]>([]);
+  /**
+   * Visual style: `default` is the accent-coloured (blue) bar; `minimal` is a
+   * neutral gray bar with a top border that blends into the surrounding chrome.
+   */
   public readonly variant = input<'default' | 'minimal'>('default');
 
   // Outputs
   public readonly itemClick = output<StatusBarItem>();
+
+  protected readonly containerClasses = computed(() => {
+    const base = 'flex items-center justify-between h-6 px-2 text-xs select-none';
+    return this.variant() === 'minimal'
+      ? `${base} bg-gray-100 text-gray-700 border-t border-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-700`
+      : `${base} bg-blue-600 text-white`;
+  });
+
+  protected readonly buttonHoverClass = computed(() =>
+    this.variant() === 'minimal' ? 'hover:bg-gray-200 dark:hover:bg-gray-700' : 'hover:bg-white/20'
+  );
 
   // Computed - sort items by position and priority
   protected readonly leftItems = computed(() =>

@@ -10,13 +10,7 @@ import {
 import { CommonModule } from '@angular/common';
 
 export type AudioStatsVariant =
-  | 'default'
-  | 'minimal'
-  | 'detailed'
-  | 'compact'
-  | 'pro'
-  | 'light'
-  | 'highContrast';
+  'default' | 'minimal' | 'detailed' | 'compact' | 'pro' | 'light' | 'highContrast';
 export type AudioStatsSize = 'sm' | 'md' | 'lg';
 
 export interface AudioFileInfo {
@@ -88,7 +82,7 @@ export class TwAudioStatsComponent {
   // Individual inputs (used if audioInfo is not provided)
   readonly name = input<string | null>(null);
   readonly duration = input(0, { transform: numberAttribute }); // seconds
-  readonly sampleRate = input(44100, { transform: numberAttribute }); // Hz
+  readonly sampleRate = input(44_100, { transform: numberAttribute }); // Hz
   readonly bitDepth = input<number | null>(null);
   readonly channels = input(2, { transform: numberAttribute });
   readonly fileSize = input<number | null>(null); // bytes
@@ -138,7 +132,7 @@ export class TwAudioStatsComponent {
   // Formatted displays
   protected readonly formattedDuration = computed(() => {
     const info = this.effectiveInfo();
-    const duration = info.duration;
+    const { duration } = info;
     if (duration <= 0) return '0:00';
 
     const hours = Math.floor(duration / 3600);
@@ -167,18 +161,23 @@ export class TwAudioStatsComponent {
 
   protected readonly formattedChannels = computed(() => {
     const info = this.effectiveInfo();
-    const channels = info.channels;
+    const { channels } = info;
     switch (channels) {
-      case 1:
+      case 1: {
         return 'Mono';
-      case 2:
+      }
+      case 2: {
         return 'Stereo';
-      case 6:
+      }
+      case 6: {
         return '5.1 Surround';
-      case 8:
+      }
+      case 8: {
         return '7.1 Surround';
-      default:
+      }
+      default: {
         return `${channels} ch`;
+      }
     }
   });
 
@@ -210,26 +209,28 @@ export class TwAudioStatsComponent {
 
   protected readonly qualityLevel = computed((): 'low' | 'medium' | 'high' | 'lossless' => {
     const info = this.effectiveInfo();
-    const sampleRate = info.sampleRate;
+    const { sampleRate } = info;
     const bitDepth = info.bitDepth || 16;
-    const bitrate = info.bitrate;
+    const { bitrate } = info;
 
-    // Lossless formats
+    // Lossless formats (also e.g. format="flac" or codec="pcm" with format="aiff",
+    // which the codec details already report as lossless)
     if (
       info.codec?.toLowerCase().includes('flac') ||
       info.codec?.toLowerCase().includes('alac') ||
-      info.format?.toLowerCase() === 'wav'
+      info.format?.toLowerCase() === 'wav' ||
+      this.codecDetails().info?.lossy === false
     ) {
       return 'lossless';
     }
 
     // High quality (HD audio)
-    if (sampleRate >= 96000 || bitDepth >= 24) {
+    if (sampleRate >= 96_000 || bitDepth >= 24) {
       return 'high';
     }
 
     // Standard CD quality or high bitrate
-    if (sampleRate >= 44100 && (bitrate ? bitrate >= 256 : true)) {
+    if (sampleRate >= 44_100 && (bitrate ? bitrate >= 256 : true)) {
       return 'medium';
     }
 
@@ -239,43 +240,58 @@ export class TwAudioStatsComponent {
   protected readonly qualityIndicatorColor = computed(() => {
     const level = this.qualityLevel();
     switch (level) {
-      case 'lossless':
+      case 'lossless': {
         return 'bg-emerald-500';
-      case 'high':
+      }
+      case 'high': {
         return 'bg-blue-500';
-      case 'medium':
+      }
+      case 'medium': {
         return 'bg-amber-500';
-      case 'low':
+      }
+      case 'low': {
         return 'bg-red-500';
+      }
     }
   });
 
   protected readonly qualityLabel = computed(() => {
     const level = this.qualityLevel();
     switch (level) {
-      case 'lossless':
+      case 'lossless': {
         return 'Lossless';
-      case 'high':
+      }
+      case 'high': {
         return 'Hi-Res';
-      case 'medium':
+      }
+      case 'medium': {
         return 'Standard';
-      case 'low':
+      }
+      case 'low': {
         return 'Low';
+      }
     }
   });
 
   // Codec details
   protected readonly codecDetails = computed(() => {
     const info = this.effectiveInfo();
-    const codecKey = info.codec?.toLowerCase().replace(/[^a-z0-9]/g, '') || '';
-    const codecInfo = CODEC_INFO[codecKey] || null;
+    // Match hyphenated keys ('aac-lc') as given, then a normalized form ('E-AC-3' -> 'eac3'),
+    // then fall back to the container format (e.g. a WAV file with no codec set)
+    const lookup = (value?: string): (typeof CODEC_INFO)[string] | null => {
+      const key = value?.toLowerCase().trim() ?? '';
+      if (!key) return null;
+      return CODEC_INFO[key] ?? CODEC_INFO[key.replaceAll(/[^a-z0-9]/g, '')] ?? null;
+    };
+    const codecInfo = lookup(info.codec) ?? lookup(info.format);
 
     return {
       info: codecInfo,
       profile: info.codecProfile,
       bitrateMode: info.bitrateMode,
       encoder: info.encoder,
-      isLossy: codecInfo?.lossy ?? true,
+      // null for an unknown codec, so no Lossy/Lossless badge is claimed for it
+      isLossy: codecInfo ? codecInfo.lossy : null,
     };
   });
 
@@ -304,7 +320,7 @@ export class TwAudioStatsComponent {
     return {
       perMinute: this.formatBytes(bytesPerSecond * 60),
       perHour: this.formatBytes(bytesPerSecond * 3600),
-      per10Hours: this.formatBytes(bytesPerSecond * 36000),
+      per10Hours: this.formatBytes(bytesPerSecond * 36_000),
     };
   });
 
@@ -346,24 +362,29 @@ export class TwAudioStatsComponent {
   protected readonly formattedTotalSamples = computed(() => {
     const samples = this.totalSamples();
     if (samples < 1000) return samples.toString();
-    if (samples < 1000000) return `${(samples / 1000).toFixed(1)}K`;
-    if (samples < 1000000000) return `${(samples / 1000000).toFixed(1)}M`;
-    return `${(samples / 1000000000).toFixed(2)}B`;
+    if (samples < 1_000_000) return `${(samples / 1000).toFixed(1)}K`;
+    if (samples < 1_000_000_000) return `${(samples / 1_000_000).toFixed(1)}M`;
+    return `${(samples / 1_000_000_000).toFixed(2)}B`;
   });
 
   // Helper: Estimate bitrate from other parameters
   private estimateBitrate(): number {
     const info = this.effectiveInfo();
     const bitDepth = info.bitDepth || 16;
-    const sampleRate = info.sampleRate;
-    const channels = info.channels;
+    const { sampleRate } = info;
+    const { channels } = info;
 
     // For lossless: actual data rate
     // For lossy: estimate based on quality level
     const rawBitrate = (bitDepth * sampleRate * channels) / 1000; // kbps
 
     const codec = info.codec?.toLowerCase() || '';
-    if (codec.includes('flac') || codec.includes('alac') || info.format?.toLowerCase() === 'wav') {
+    const format = info.format?.toLowerCase() || '';
+    // Uncompressed PCM (WAV/AIFF): the raw data rate
+    if (['wav', 'aiff', 'pcm'].some(f => f === format || f === codec)) {
+      return rawBitrate;
+    }
+    if ([codec, format].some(c => c.includes('flac') || c.includes('alac'))) {
       return rawBitrate * 0.6; // ~60% compression for FLAC
     }
 
@@ -388,7 +409,7 @@ export class TwAudioStatsComponent {
   // Stats array for iteration
   protected readonly stats = computed(() => {
     const info = this.effectiveInfo();
-    const stats: { key: string; label: string; value: string; show: boolean }[] = [
+    const stats: Array<{ key: string; label: string; value: string; show: boolean }> = [
       {
         key: 'duration',
         label: 'Duration',
@@ -447,6 +468,11 @@ export class TwAudioStatsComponent {
     this.infoClick.emit(key);
   }
 
+  protected onStatKeydown(event: Event, key: string): void {
+    event.preventDefault();
+    this.onStatClick(key);
+  }
+
   // Computed classes
   protected readonly containerClasses = computed(() => {
     const variant = this.variant();
@@ -479,11 +505,12 @@ export class TwAudioStatsComponent {
     const variant = this.variant();
 
     const variantClasses: Record<AudioStatsVariant, string> = {
-      default: 'text-slate-500',
+      // slate-500 and the translucent cyan were ~3-4:1 on the dark surfaces
+      default: 'text-slate-400',
       minimal: 'text-slate-600 dark:text-slate-400',
       detailed: 'text-slate-400',
-      compact: 'text-slate-500',
-      pro: 'text-cyan-500/70',
+      compact: 'text-slate-400',
+      pro: 'text-cyan-500',
       light: 'text-slate-600',
       highContrast: 'text-white',
     };
@@ -506,6 +533,30 @@ export class TwAudioStatsComponent {
 
     return variantClasses[variant];
   });
+
+  /** File name: the value colour (fixed light text vanished on the light/minimal surfaces) */
+  protected readonly nameClasses = computed(() =>
+    this.valueClasses().replace('font-mono', '').trim()
+  );
+
+  // Lossy/lossless badges: the light -400 text only works on the dark surfaces
+  private readonly onLightSurface = computed(() => this.variant() === 'light');
+
+  protected readonly lossyBadgeClasses = computed(() =>
+    this.onLightSurface()
+      ? 'bg-amber-600/20 text-amber-800'
+      : this.variant() === 'minimal'
+        ? 'bg-amber-600/20 text-amber-800 dark:text-amber-400'
+        : 'bg-amber-600/20 text-amber-400'
+  );
+
+  protected readonly losslessBadgeClasses = computed(() =>
+    this.onLightSurface()
+      ? 'bg-emerald-600/20 text-emerald-800'
+      : this.variant() === 'minimal'
+        ? 'bg-emerald-600/20 text-emerald-800 dark:text-emerald-400'
+        : 'bg-emerald-600/20 text-emerald-400'
+  );
 
   // Expose CODEC_INFO for template
   protected readonly CODEC_INFO = CODEC_INFO;

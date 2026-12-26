@@ -1,10 +1,7 @@
-import { Injectable, inject, signal } from '@angular/core';
+import { inject, Injectable, signal } from '@angular/core';
 import { NativeAppPlatformService } from './platform.service';
-import { Platform } from './native.types';
 import { dynamicImport } from './dynamic-import.util';
-
-const PLATFORM_TAURI: Platform = 'tauri';
-const PLATFORM_ELECTRON: Platform = 'electron';
+import { isElectronIpcAvailable, loadElectronIpc } from './electron-bridge.util';
 
 export interface NativeNotificationOptions {
   title: string;
@@ -34,10 +31,8 @@ export class NativeNotificationsService {
     this.checkSupport();
   }
 
-  private async checkSupport(): Promise<void> {
-    const platform = this.platformService.platform();
-
-    if (platform === PLATFORM_TAURI || platform === PLATFORM_ELECTRON) {
+  private checkSupport(): void {
+    if (this.platformService.isTauri() || this.platformService.isElectron()) {
       this.isSupported.set(true);
       this.permissionGranted.set(true);
     } else if (typeof Notification !== 'undefined') {
@@ -47,9 +42,7 @@ export class NativeNotificationsService {
   }
 
   public async requestPermission(): Promise<boolean> {
-    const platform = this.platformService.platform();
-
-    if (platform === PLATFORM_TAURI) {
+    if (this.platformService.isTauri()) {
       try {
         const notification = await dynamicImport('@tauri-apps/plugin-notification');
         let granted = await notification.isPermissionGranted();
@@ -63,7 +56,7 @@ export class NativeNotificationsService {
         console.error('Failed to request Tauri notification permission:', error);
         return false;
       }
-    } else if (platform === PLATFORM_ELECTRON) {
+    } else if (this.platformService.isElectron()) {
       this.permissionGranted.set(true);
       return true;
     } else if (typeof Notification !== 'undefined') {
@@ -82,26 +75,23 @@ export class NativeNotificationsService {
       if (!granted) return null;
     }
 
-    const platform = this.platformService.platform();
-
-    if (platform === PLATFORM_TAURI) {
+    if (this.platformService.isTauri()) {
       return this.showTauriNotification(options);
-    } else if (platform === PLATFORM_ELECTRON) {
-      return this.showElectronNotification(options);
-    } else {
-      return this.showWebNotification(options);
     }
+    if (this.platformService.isElectron() && (await isElectronIpcAvailable())) {
+      return this.showElectronNotification(options);
+    }
+    if (typeof Notification === 'undefined') return null;
+    return this.showWebNotification(options);
   }
 
   public async setBadgeCount(count: number): Promise<void> {
-    const platform = this.platformService.platform();
-
-    if (platform === PLATFORM_TAURI) {
+    if (this.platformService.isTauri()) {
       // Badge count not directly available in current Tauri plugin
       console.warn('Badge count not directly supported in Tauri');
-    } else if (platform === PLATFORM_ELECTRON) {
+    } else if (this.platformService.isElectron()) {
       try {
-        const { ipcRenderer } = await dynamicImport('electron');
+        const { ipcRenderer } = await loadElectronIpc();
         ipcRenderer.send('set-badge-count', count);
       } catch (error) {
         console.error('Failed to set Electron badge count:', error);
@@ -143,7 +133,7 @@ export class NativeNotificationsService {
     options: NativeNotificationOptions
   ): Promise<string | null> {
     try {
-      const { ipcRenderer } = await dynamicImport('electron');
+      const { ipcRenderer } = await loadElectronIpc();
       const id = `notification-${Date.now()}`;
 
       await ipcRenderer.invoke('show-notification', {
@@ -161,7 +151,7 @@ export class NativeNotificationsService {
     }
   }
 
-  private async showWebNotification(options: NativeNotificationOptions): Promise<string | null> {
+  private showWebNotification(options: NativeNotificationOptions): Promise<string | null> {
     try {
       const id = `notification-${Date.now()}`;
 
@@ -173,13 +163,15 @@ export class NativeNotificationsService {
       });
 
       if (options.timeout) {
-        setTimeout(() => notification.close(), options.timeout);
+        setTimeout(() => {
+          notification.close();
+        }, options.timeout);
       }
 
-      return id;
+      return Promise.resolve(id);
     } catch (error) {
       console.error('Failed to show web notification:', error);
-      return null;
+      return Promise.resolve(null);
     }
   }
 }

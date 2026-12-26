@@ -6,10 +6,13 @@ import {
   HostListener,
   inject,
   Input,
+  numberAttribute,
   OnDestroy,
-  OnInit,
   Renderer2,
 } from '@angular/core';
+
+/** Window after a touchstart in which a mousedown is treated as touch-emulated */
+const EMULATED_MOUSE_THRESHOLD_MS = 800;
 
 /**
  * Adds a material-design style ripple effect to any element
@@ -25,7 +28,7 @@ import {
   selector: '[twRipple]',
   standalone: true,
   host: {
-    style: 'position: relative; overflow: hidden;',
+    style: 'overflow: hidden;',
   },
 })
 export class TwRippleDirective implements OnDestroy, AfterViewInit {
@@ -36,7 +39,7 @@ export class TwRippleDirective implements OnDestroy, AfterViewInit {
   @Input() rippleColor = 'rgba(255, 255, 255, 0.4)';
 
   /** Duration of the ripple animation in milliseconds */
-  @Input() rippleDuration = 600;
+  @Input({ transform: numberAttribute }) rippleDuration = 600;
 
   /** Whether the ripple effect is disabled */
   @Input({ transform: booleanAttribute }) rippleDisabled = false;
@@ -44,8 +47,9 @@ export class TwRippleDirective implements OnDestroy, AfterViewInit {
   /** Whether to center the ripple regardless of click position */
   @Input({ transform: booleanAttribute }) rippleCentered = false;
 
-  private readonly activeRipples: HTMLElement[] = [];
+  private readonly activeRipples: Array<{ element: HTMLElement; animation: Animation }> = [];
   private initialized = false;
+  private lastTouchTime = 0;
 
   constructor() {
     this.el = inject(ElementRef);
@@ -54,12 +58,28 @@ export class TwRippleDirective implements OnDestroy, AfterViewInit {
 
   ngAfterViewInit(): void {
     this.initialized = true;
+
+    // Ripples are absolutely positioned, so the host needs a containing block.
+    // Only promote statically positioned hosts: forcing `relative` inline would
+    // override `fixed`/`absolute`/`sticky` utility classes on the host.
+    const el = this.el.nativeElement as HTMLElement;
+    if (typeof getComputedStyle === 'function' && getComputedStyle(el).position === 'static') {
+      this.renderer.setStyle(el, 'position', 'relative');
+    }
   }
 
   @HostListener('mousedown', ['$event'])
   @HostListener('touchstart', ['$event'])
   onInteraction(event: MouseEvent | TouchEvent): void {
     if (this.rippleDisabled || !this.initialized) return;
+
+    // A tap fires touchstart and then an emulated mousedown; ripple only once
+    const now = Date.now();
+    if (event.type === 'touchstart') {
+      this.lastTouchTime = now;
+    } else if (now - this.lastTouchTime < EMULATED_MOUSE_THRESHOLD_MS) {
+      return;
+    }
 
     this.createRipple(event);
   }
@@ -108,7 +128,6 @@ export class TwRippleDirective implements OnDestroy, AfterViewInit {
     `;
 
     this.renderer.appendChild(el, ripple);
-    this.activeRipples.push(ripple);
 
     // Trigger animation using Web Animations API for smoother animation
     const animation = ripple.animate(
@@ -123,6 +142,8 @@ export class TwRippleDirective implements OnDestroy, AfterViewInit {
       }
     );
 
+    this.activeRipples.push({ element: ripple, animation });
+
     // Remove ripple after animation
     animation.onfinish = () => {
       this.removeRipple(ripple);
@@ -130,7 +151,7 @@ export class TwRippleDirective implements OnDestroy, AfterViewInit {
   }
 
   private removeRipple(ripple: HTMLElement): void {
-    const index = this.activeRipples.indexOf(ripple);
+    const index = this.activeRipples.findIndex(active => active.element === ripple);
     if (index > -1) {
       this.activeRipples.splice(index, 1);
     }
@@ -141,8 +162,12 @@ export class TwRippleDirective implements OnDestroy, AfterViewInit {
   }
 
   ngOnDestroy(): void {
-    this.activeRipples.forEach(ripple => {
-      this.removeRipple(ripple);
-    });
+    // Iterate a drained copy: removing while iterating activeRipples skips entries
+    for (const { element, animation } of this.activeRipples.splice(0)) {
+      animation.cancel();
+      if (element.parentNode) {
+        this.renderer.removeChild(this.el.nativeElement, element);
+      }
+    }
   }
 }

@@ -23,6 +23,10 @@ updates:
         update-types:
           - "minor"
           - "patch"
+      # These share one types package, so they only compile at the same version.
+      fontawesome:
+        patterns:
+          - "@fortawesome/*"
       dev-dependencies:
         dependency-type: "development"
         update-types:
